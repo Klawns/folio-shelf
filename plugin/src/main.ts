@@ -1,6 +1,7 @@
 import { Notice, Platform, Plugin, PluginSettingTab, WorkspaceLeaf } from "obsidian";
 import { DataMigration, UseExistingLibrary, moveLibraryData, pendingMigration, planMigration, saveMigration } from "./migration";
 import { Book, Progress, endpoint, hasConflict, idPattern, progressHeads, studyFolder } from "./model";
+import type { LocalLibraryProvider } from "./local";
 import { RemoteLibraryProvider } from "./remote";
 import { LibraryStorage, Personal } from "./storage";
 import { BookDetailsView, DETAILS_VIEW, LibraryView, VIEW, renderLibrarySettings } from "./view";
@@ -270,7 +271,28 @@ export default class LibraryPlugin extends Plugin {
 	private async localProvider(folder: string) {
 		if (!Platform.isDesktopApp) throw new Error("Local folders are available on desktop.");
 		const { LocalLibraryProvider } = await import("./local");
-		return new LocalLibraryProvider(folder, this.deviceId);
+		return new LocalLibraryProvider(folder, this.deviceId, canonical =>
+			this.app.loadLocalStorage(this.localIdentitiesKey(canonical)));
+	}
+
+	private localIdentitiesKey(folder: string): string {
+		return "obsidian-library-local-identities:" + folder;
+	}
+
+	private async publishLocalCatalog(provider: LocalLibraryProvider, state: Awaited<ReturnType<LocalLibraryProvider["readCatalog"]>>) {
+		const key = this.localIdentitiesKey(state.folder);
+		if (JSON.stringify(this.app.loadLocalStorage(key)) !== JSON.stringify(state.identities)) {
+			this.app.saveLocalStorage(key, state.identities);
+		}
+		this.setBooks(state.books);
+		await this.reconcileReferences(state.books, (id, url) => provider.ownsReference(state.folder, id, url));
+		try {
+			await this.storage.retargetLocalReferences(state.books, id => provider.previousURLs(id));
+		} catch {
+			this.error = "Could not update some moved PDF references. Refresh the library to retry.";
+		}
+		this.connected = true;
+		this.lastRefresh = new Date();
 	}
 
 	private refreshOpenLibrary(local: boolean): void {
@@ -309,10 +331,7 @@ export default class LibraryPlugin extends Plugin {
 			const provider = await this.localProvider(folder);
 			const state = await provider.readCatalog();
 			if (this.stopped) return;
-			this.setBooks(state.books);
-			await this.reconcileReferences(state.books, (id, url) => provider.ownsReference(state.folder, id, url));
-			this.connected = true;
-			this.lastRefresh = new Date();
+			await this.publishLocalCatalog(provider, state);
 		} catch (error) {
 			this.connected = false;
 			this.error = error instanceof Error ? error.message : "Could not scan the PDF folder.";
@@ -335,11 +354,8 @@ export default class LibraryPlugin extends Plugin {
 			this.localFolder = state.folder;
 			this.catalogIdentity = undefined;
 			this.snapshotSaved = false;
-			this.setBooks(state.books);
 			this.error = "";
-			await this.reconcileReferences(state.books, (id, url) => provider.ownsReference(state.folder, id, url));
-			this.connected = true;
-			this.lastRefresh = new Date();
+			await this.publishLocalCatalog(provider, state);
 		} finally {
 			this.changingSource = false;
 			await this.flushSnapshot();

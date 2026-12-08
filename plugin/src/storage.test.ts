@@ -67,6 +67,7 @@ function testVault() {
 			},
 			create: async (path: string, text: string) => create(path, text),
 			createBinary: async (path: string, data: ArrayBuffer) => create(path, new TextDecoder().decode(data)),
+			modifyBinary: async (file: TFile, data: ArrayBuffer) => { content.set(file, new TextDecoder().decode(data)); },
 			readBinary: async (file: TFile) => new TextEncoder().encode(content.get(file)).buffer,
 		},
 		metadataCache: {
@@ -357,4 +358,28 @@ it.each(["remote", "local"])("removes a pending %s managed reference after catal
 	releaseCreation();
 	await Promise.all([creation, cleanup]);
 	expect(files.has(storage.referencePath(id))).toBe(false);
+});
+
+it("retargets only references with a proven previous URL and respects hidden books", async () => {
+	const { storage, app, files, content } = testVault();
+	const local: Book = { ...book, source: "local", readUrl: "file:///Books/Before.pdf" };
+	const moved: Book = { ...local, readUrl: "file:///Books/After.pdf" };
+	const managed = await storage.ensureReference(local);
+	const linkedPath = "Study/Files/Linked.pdf";
+	const linked = await storage.ensureReference(local, linkedPath);
+	const unrelatedPath = "Study/Files/Other.pdf";
+	const unrelated = await storage.ensureReference({ ...local, readUrl: "file:///Books/Other.pdf" }, unrelatedPath);
+	const folderReference = vi.spyOn(storage, "folderReference").mockReturnValue(linkedPath);
+	await storage.retargetLocalReferences([moved], () => [local.readUrl]);
+	expect(content.get(managed)).toBe(moved.readUrl);
+	expect(content.get(linked)).toBe(moved.readUrl);
+	folderReference.mockReturnValue(unrelatedPath);
+	await storage.retargetLocalReferences([moved], () => [local.readUrl]);
+	expect(content.get(unrelated)).toBe("file:///Books/Other.pdf");
+	await storage.deleteFromLibrary(moved);
+	expect(files.has(managed.path)).toBe(false);
+	expect(storage.deletedBookIds().has(id)).toBe(true);
+	await storage.retargetLocalReferences([local], () => [moved.readUrl]);
+	expect(files.has(managed.path)).toBe(false);
+	expect(app.vault.getAbstractFileByPath(unrelatedPath)).toBe(unrelated);
 });

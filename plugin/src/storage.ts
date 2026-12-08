@@ -273,28 +273,51 @@ export class LibraryStorage {
 		return this.write(() => this.ensureReferenceInternal(book, path));
 	}
 
+	retargetLocalReferences(books: Book[], previousURLs: (id: string) => readonly string[]): Promise<void> {
+		return this.write(async () => {
+			const personals = this.personals();
+			let failed = false;
+			for (const book of books) {
+				const previous = previousURLs(book.id);
+				if (book.source !== "local" || !previous.length || !this.canReference(book)) continue;
+				const paths = [this.referencePath(book.id), this.folderReference(personals.get(book.id))];
+				for (const path of paths) {
+					if (!path) continue;
+					try {
+						await this.pendingRefs.get(path);
+						const file = this.app.vault.getAbstractFileByPath(path);
+						if (!(file instanceof TFile) || file.stat.size > 300) continue;
+						await this.ensureReferenceInternal(book, path, previous, file);
+					} catch { failed = true; }
+				}
+			}
+			if (failed) throw new Error("Could not update some moved PDF references.");
+		});
+	}
+
 	private canReference(book: Book): boolean {
 		return !this.isHidden(book.id) && book.availability !== "missing";
 	}
 
-	private ensureReferenceInternal(book: Book, path = this.referencePath(book.id)): Promise<TFile> {
+	private ensureReferenceInternal(book: Book, path = this.referencePath(book.id), previous: readonly string[] = [], existing?: TFile): Promise<TFile> {
 		if (!this.canReference(book)) {
 			return Promise.reject(new Error("This book is no longer available in the library."));
 		}
 		const pending = this.pendingRefs.get(path);
 		if (pending) return pending;
-		const task = this.writeReference(book, path).finally(() => this.pendingRefs.delete(path));
+		const task = this.writeReference(book, path, previous, existing).finally(() => this.pendingRefs.delete(path));
 		this.pendingRefs.set(path, task);
 		return task;
 	}
 
-	private async writeReference(book: Book, path: string): Promise<TFile> {
+	private async writeReference(book: Book, path: string, previous: readonly string[], existing?: TFile): Promise<TFile> {
 		const contents = new TextEncoder().encode(book.readUrl);
 		if (book.source === "local" && (!book.readUrl.startsWith("file:///") || contents.length > 300)) {
 			throw new Error("PDF++ cannot open this file path. Use a shorter path on a local or mapped drive.");
 		}
 		await this.ensureFolder(path.slice(0, path.lastIndexOf("/")));
 		let file = this.app.vault.getAbstractFileByPath(path);
+		if (existing && existing !== file) return existing;
 		if (!file) {
 			try {
 				return await this.app.vault.createBinary(path, contents.buffer);
@@ -306,7 +329,15 @@ export class LibraryStorage {
 		if (!(file instanceof TFile) || file.stat.size > 300) {
 			throw new Error("Another file occupies the reference path.");
 		}
+		const modified = file.stat.mtime;
 		const old = new TextDecoder().decode(await this.app.vault.readBinary(file));
+		if (existing) {
+			if (old !== book.readUrl && previous.includes(old) && this.canReference(book)
+				&& file.stat.mtime === modified && this.app.vault.getAbstractFileByPath(path) === file) {
+				await this.app.vault.modifyBinary(file, contents.buffer);
+			}
+			return file;
+		}
 		if (old !== book.readUrl) {
 			let oldOrigin: string;
 			try {
