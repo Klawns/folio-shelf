@@ -251,6 +251,7 @@ init_model();
 var LibraryStorage = class {
   constructor(app, root, legacyLayout) {
     this.app = app;
+    __publicField(this, "recordWrites", /* @__PURE__ */ new Map());
     __publicField(this, "pendingNotes", /* @__PURE__ */ new Map());
     __publicField(this, "pendingRefs", /* @__PURE__ */ new Map());
     __publicField(this, "referenceCleanup", Promise.resolve());
@@ -546,7 +547,7 @@ var LibraryStorage = class {
   noteInternal(book, root) {
     const pending = this.pendingNotes.get(book.id);
     if (pending) return pending;
-    const task = this.findOrCreateNote(book, root).finally(() => this.pendingNotes.delete(book.id));
+    const task = this.writeBookRecord(book.id, () => this.findOrCreateNote(book, root)).finally(() => this.pendingNotes.delete(book.id));
     this.pendingNotes.set(book.id, task);
     return task;
   }
@@ -583,8 +584,16 @@ var LibraryStorage = class {
       return;
     }
   }
+  writeBookRecord(id, action) {
+    const previous = this.recordWrites.get(id);
+    const task = (previous ? previous.catch(() => void 0).then(action) : action()).finally(() => {
+      if (this.recordWrites.get(id) === task) this.recordWrites.delete(id);
+    });
+    this.recordWrites.set(id, task);
+    return task;
+  }
   linkFolder(book, input) {
-    return this.write(() => this.linkFolderInternal(book, input));
+    return this.write(() => this.writeBookRecord(book.id, () => this.linkFolderInternal(book, input)));
   }
   async linkFolderInternal(book, input) {
     const folder = studyFolder(input, this.root);
@@ -594,7 +603,7 @@ var LibraryStorage = class {
     const previousReference = this.folderReference(values);
     const files = folder + "/Files";
     const notes = folder + "/Notes";
-    const existing = this.findNote(book) ?? await this.recordInFolder(book, notes, fileName) ?? (values?.organized ? await this.recordInFolder(book, values.folder + "/Notes", fileName) : void 0) ?? (values?.folder ? await this.recordInFolder(book, values.folder, fileName) : void 0);
+    const existing = this.findNote(book) ?? await this.recordInFolder(book, notes, fileName) ?? await this.movedRecordInFolder(book, notes) ?? (values?.organized ? await this.recordInFolder(book, values.folder + "/Notes", fileName) : void 0) ?? (values?.folder ? await this.recordInFolder(book, values.folder, fileName) : void 0);
     await this.ensureFolder(folder);
     const occupied = this.app.vault.getAbstractFileByPath(files + "/" + fileName + ".pdf");
     const alreadyLinked = occupied instanceof import_obsidian.TFile && occupied.stat.size <= 300 && new TextDecoder().decode(await this.app.vault.readBinary(occupied)) === book.readUrl;
@@ -603,13 +612,13 @@ var LibraryStorage = class {
     }
     const targetReference = files + "/" + fileName + ".pdf";
     await this.ensureFolder(notes);
+    let noteTarget;
     if (existing && existing.path !== notes + "/" + existing.name) {
-      let target = notes + "/" + existing.name;
-      if (this.app.vault.getAbstractFileByPath(target)) {
-        target = notes + "/Book record - " + fileName + " (" + book.id.slice(0, 8) + ").md";
+      noteTarget = notes + "/" + existing.name;
+      if (this.app.vault.getAbstractFileByPath(noteTarget)) {
+        noteTarget = notes + "/Book record - " + fileName + " (" + book.id.slice(0, 8) + ").md";
       }
-      if (this.app.vault.getAbstractFileByPath(target)) throw new Error("A note with that name already exists in the folder.");
-      await this.app.fileManager.renameFile(existing, target);
+      if (this.app.vault.getAbstractFileByPath(noteTarget)) throw new Error("A note with that name already exists in the folder.");
     }
     const old = previousReference ? this.app.vault.getAbstractFileByPath(previousReference) : void 0;
     if (values?.folder === folder && !values.organized && old instanceof import_obsidian.TFile && old.stat.size <= 300 && !this.app.vault.getAbstractFileByPath(targetReference) && new TextDecoder().decode(await this.app.vault.readBinary(old)) === book.readUrl) {
@@ -617,13 +626,29 @@ var LibraryStorage = class {
       await this.app.fileManager.renameFile(old, targetReference);
     }
     if (this.canReference(book)) await this.ensureReferenceInternal(book, targetReference);
+    if (existing && noteTarget) await this.app.fileManager.renameFile(existing, noteTarget);
     const note = existing ?? await this.createNote(book, notes, fileName);
     await this.savePersonalInternal(book, { folder, fileName, organized: true });
     return note;
   }
   async noteAt(path, book) {
     const file = this.app.vault.getAbstractFileByPath(path);
-    if (file instanceof import_obsidian.TFile && this.isBookRecord(await this.metadata(path), book, path)) return file;
+    if (!(file instanceof import_obsidian.TFile)) return;
+    const data = await this.metadata(path);
+    if (this.isBookRecord(data, book, path) || data?.bookId === book.id && data?.refPath === this.referencePath(book.id)) return file;
+  }
+  async movedRecordInFolder(book, folder) {
+    const directory = this.app.vault.getAbstractFileByPath(folder);
+    if (!(directory instanceof import_obsidian.TFolder)) return;
+    let found;
+    for (const file of directory.children) {
+      if (!(file instanceof import_obsidian.TFile) || !file.path.endsWith(".md")) continue;
+      const record = await this.noteAt(file.path, book);
+      if (!record) continue;
+      if (found) throw new Error("More than one book record was found in the destination folder.");
+      found = record;
+    }
+    return found;
   }
   async recordInFolder(book, folder, fileName) {
     const prefix = folder + "/Book record - " + fileName;

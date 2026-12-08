@@ -383,3 +383,69 @@ it("retargets only references with a proven previous URL and respects hidden boo
 	expect(files.has(managed.path)).toBe(false);
 	expect(app.vault.getAbstractFileByPath(unrelatedPath)).toBe(unrelated);
 });
+
+it.each(["reference", "move", "metadata"])("recovers a folder link after a %s failure", async phase => {
+	const { app, storage, create, content, frontmatter, files } = testVault();
+	const source = "Library/Notes/Custom record.md";
+	const destination = "Study/Target";
+	const target = destination + "/Notes/Custom record.md";
+	const marker = { bookId: book.id, refPath: storage.referencePath(book.id) };
+	const text = "---\nbookId: " + marker.bookId + "\nrefPath: " + marker.refPath + "\n---\nMy study record.";
+	const record = create(source, text);
+	frontmatter.set(record, marker);
+	const createBinary = app.vault.createBinary;
+	const renameFile = app.fileManager.renameFile;
+	const processFrontMatter = app.fileManager.processFrontMatter;
+	let shouldFail = true;
+	const reference = vi.spyOn(app.vault, "createBinary").mockImplementation(async (path, data) => {
+		if (shouldFail && phase === "reference" && path.startsWith(destination + "/Files/")) throw new Error("Injected failure");
+		return createBinary(path, data);
+	});
+	const move = vi.spyOn(app.fileManager, "renameFile").mockImplementation(async (file, path) => {
+		if (shouldFail && phase === "move") throw new Error("Injected failure");
+		await renameFile(file, path);
+	});
+	vi.spyOn(app.fileManager, "processFrontMatter").mockImplementation(async (file, update) => {
+		if (shouldFail && phase === "metadata") throw new Error("Injected failure");
+		return processFrontMatter(file, update);
+	});
+	await expect(storage.linkFolder(book, destination)).rejects.toThrow("Injected failure");
+	expect(record.path).toBe(phase === "metadata" ? target : source);
+	expect(storage.personals().get(book.id)?.folder).toBeUndefined();
+	if (phase === "metadata") frontmatter.delete(record);
+	shouldFail = false;
+	expect(await storage.linkFolder(book, destination)).toBe(record);
+	expect(await storage.linkFolder(book, destination)).toBe(record);
+	expect(record.path).toBe(target);
+	expect(content.get(record)).toBe(text);
+	expect(files.has(source)).toBe(false);
+	expect(storage.personals().get(book.id)?.folder).toBe(destination);
+	expect(move.mock.calls.filter(([file, path]) => file === record && path === target)).toHaveLength(phase === "move" ? 2 : 1);
+	expect(reference.mock.calls.filter(([path]) => path.startsWith(destination + "/Files/"))).toHaveLength(phase === "reference" ? 2 : 1);
+});
+
+it("checks occupied note paths before preparing the linked reference", async () => {
+	const { storage, create, content, frontmatter, files } = testVault();
+	const record = create("Library/Notes/Existing.md", "Book record");
+	frontmatter.set(record, { bookId: book.id, refPath: storage.referencePath(book.id) });
+	const occupied = create("Study/Notes/Existing.md", "My file");
+	const fallback = create("Study/Notes/Book record - Meu livro (12345678).md", "My other file");
+	await expect(storage.linkFolder(book, "Study")).rejects.toThrow("A note with that name already exists");
+	expect(record.path).toBe("Library/Notes/Existing.md");
+	expect(content.get(occupied)).toBe("My file");
+	expect(content.get(fallback)).toBe("My other file");
+	expect(files.has("Study/Files/Meu livro.pdf")).toBe(false);
+});
+
+it("serializes concurrent attempts to link the same book record", async () => {
+	const { storage, app, create, frontmatter } = testVault();
+	const record = create("Library/Notes/Existing.md", "Book record");
+	frontmatter.set(record, { bookId: book.id, refPath: storage.referencePath(book.id) });
+	const rename = vi.spyOn(app.fileManager, "renameFile");
+	const first = storage.linkFolder(book, "First");
+	const second = storage.linkFolder(book, "Second");
+	expect(await first).toBe(record);
+	expect(await second).toBe(record);
+	expect(rename.mock.calls.map(([, path]) => path)).toEqual(["First/Notes/Existing.md", "Second/Notes/Existing.md"]);
+	expect(storage.personals().get(book.id)?.folder).toBe("Second");
+});

@@ -22,6 +22,7 @@ export interface Personal {
 }
 
 export class LibraryStorage {
+	private recordWrites = new Map<string, Promise<TFile>>();
 	private pendingNotes = new Map<string, Promise<TFile>>();
 	private pendingRefs = new Map<string, Promise<TFile>>();
 	private referenceCleanup = Promise.resolve();
@@ -360,7 +361,7 @@ export class LibraryStorage {
 	private noteInternal(book: Book, root: string): Promise<TFile> {
 		const pending = this.pendingNotes.get(book.id);
 		if (pending) return pending;
-		const task = this.findOrCreateNote(book, root).finally(() => this.pendingNotes.delete(book.id));
+		const task = this.writeBookRecord(book.id, () => this.findOrCreateNote(book, root)).finally(() => this.pendingNotes.delete(book.id));
 		this.pendingNotes.set(book.id, task);
 		return task;
 	}
@@ -402,8 +403,17 @@ export class LibraryStorage {
 		try { return studyFolder(folder, this.root) + (values?.organized ? "/Files/" : "/") + fileName + ".pdf"; } catch { return; }
 	}
 
+	private writeBookRecord(id: string, action: () => Promise<TFile>): Promise<TFile> {
+		const previous = this.recordWrites.get(id);
+		const task = (previous ? previous.catch(() => undefined).then(action) : action()).finally(() => {
+			if (this.recordWrites.get(id) === task) this.recordWrites.delete(id);
+		});
+		this.recordWrites.set(id, task);
+		return task;
+	}
+
 	linkFolder(book: Book, input: string): Promise<TFile> {
-		return this.write(() => this.linkFolderInternal(book, input));
+		return this.write(() => this.writeBookRecord(book.id, () => this.linkFolderInternal(book, input)));
 	}
 
 	private async linkFolderInternal(book: Book, input: string): Promise<TFile> {
@@ -416,6 +426,7 @@ export class LibraryStorage {
 		const notes = folder + "/Notes";
 		const existing = this.findNote(book)
 			?? await this.recordInFolder(book, notes, fileName)
+			?? await this.movedRecordInFolder(book, notes)
 			?? (values?.organized ? await this.recordInFolder(book, values.folder + "/Notes", fileName) : undefined)
 			?? (values?.folder ? await this.recordInFolder(book, values.folder, fileName) : undefined);
 		await this.ensureFolder(folder);
@@ -427,13 +438,13 @@ export class LibraryStorage {
 		}
 		const targetReference = files + "/" + fileName + ".pdf";
 		await this.ensureFolder(notes);
+		let noteTarget: string | undefined;
 		if (existing && existing.path !== notes + "/" + existing.name) {
-			let target = notes + "/" + existing.name;
-			if (this.app.vault.getAbstractFileByPath(target)) {
-				target = notes + "/Book record - " + fileName + " (" + book.id.slice(0, 8) + ").md";
+			noteTarget = notes + "/" + existing.name;
+			if (this.app.vault.getAbstractFileByPath(noteTarget)) {
+				noteTarget = notes + "/Book record - " + fileName + " (" + book.id.slice(0, 8) + ").md";
 			}
-			if (this.app.vault.getAbstractFileByPath(target)) throw new Error("A note with that name already exists in the folder.");
-			await this.app.fileManager.renameFile(existing, target);
+			if (this.app.vault.getAbstractFileByPath(noteTarget)) throw new Error("A note with that name already exists in the folder.");
 		}
 		const old = previousReference ? this.app.vault.getAbstractFileByPath(previousReference) : undefined;
 		if (values?.folder === folder && !values.organized && old instanceof TFile && old.stat.size <= 300
@@ -443,6 +454,7 @@ export class LibraryStorage {
 			await this.app.fileManager.renameFile(old, targetReference);
 		}
 		if (this.canReference(book)) await this.ensureReferenceInternal(book, targetReference);
+		if (existing && noteTarget) await this.app.fileManager.renameFile(existing, noteTarget);
 		const note = existing ?? await this.createNote(book, notes, fileName);
 		await this.savePersonalInternal(book, { folder, fileName, organized: true });
 		return note;
@@ -450,7 +462,23 @@ export class LibraryStorage {
 
 	private async noteAt(path: string, book: Book): Promise<TFile | undefined> {
 		const file = this.app.vault.getAbstractFileByPath(path);
-		if (file instanceof TFile && this.isBookRecord(await this.metadata(path), book, path)) return file;
+		if (!(file instanceof TFile)) return;
+		const data = await this.metadata(path);
+		if (this.isBookRecord(data, book, path) || (data?.bookId === book.id && data?.refPath === this.referencePath(book.id))) return file;
+	}
+
+	private async movedRecordInFolder(book: Book, folder: string): Promise<TFile | undefined> {
+		const directory = this.app.vault.getAbstractFileByPath(folder);
+		if (!(directory instanceof TFolder)) return;
+		let found: TFile | undefined;
+		for (const file of directory.children) {
+			if (!(file instanceof TFile) || !file.path.endsWith(".md")) continue;
+			const record = await this.noteAt(file.path, book);
+			if (!record) continue;
+			if (found) throw new Error("More than one book record was found in the destination folder.");
+			found = record;
+		}
+		return found;
 	}
 
 	private async recordInFolder(book: Book, folder: string, fileName: string): Promise<TFile | undefined> {
