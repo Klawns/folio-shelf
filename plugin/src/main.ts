@@ -50,6 +50,7 @@ export default class LibraryPlugin extends Plugin {
 	private snapshotDirty = false;
 	private referencesDirty = false;
 	private generatingReferences = false;
+	private regenerateAgain = false;
 	private pageSample?: PageSample;
 	private savingViewerPage = false;
 
@@ -112,10 +113,12 @@ export default class LibraryPlugin extends Plugin {
 			if (this.stopped) return;
 			this.layoutReady = true;
 			this.registerInterval(window.setInterval(() => void this.run(() => this.saveViewerPage()), 1000));
+			this.registerInterval(window.setInterval(() => this.refreshOpenLibrary(true), 30_000));
+			this.registerInterval(window.setInterval(() => this.refreshOpenLibrary(false), 60_000));
 			const update = (path: string) => {
 				if (this.dataMigration || this.migrating || !path.startsWith(this.storage.statePath + "/")) return;
 				this.snapshotDirty ||= path === this.storage.snapshotPath;
-				this.referencesDirty ||= path.startsWith(this.storage.personalPath);
+				this.referencesDirty ||= path.startsWith(this.storage.personalPath) || this.storage.isDeletionMarker(path);
 				window.clearTimeout(this.reloadTimer);
 				this.reloadTimer = window.setTimeout(() => {
 					if (this.migrating || this.dataMigration) return;
@@ -125,14 +128,21 @@ export default class LibraryPlugin extends Plugin {
 					this.referencesDirty = false;
 					void this.run(async () => {
 						if (dirty && !this.busy) await this.loadSnapshot();
-						if (referencesDirty) void this.regenerateReferences();
-						this.redraw();
+						try {
+							if (referencesDirty) await this.storage.reconcileHiddenReferences(this.books);
+						} finally {
+							if (referencesDirty) void this.regenerateReferences();
+							this.redraw();
+						}
 					});
 				}, 150);
 			};
 			this.registerEvent(this.app.metadataCache.on("changed", file => update(file.path)));
 			this.registerEvent(this.app.metadataCache.on("resolve", file => {
 				if (!file.path.startsWith(this.storage.statePath + "/")) this.redrawDetails();
+			}));
+			this.registerEvent(this.app.vault.on("create", file => {
+				if (this.storage.isDeletionMarker(file.path)) update(file.path);
 			}));
 			this.registerEvent(this.app.vault.on("delete", file => {
 				update(file.path);
@@ -166,15 +176,17 @@ export default class LibraryPlugin extends Plugin {
 
 	private async loadSnapshot(): Promise<void> {
 		if (this.localFolder || this.dataMigration) return;
+		const identity = this.catalogIdentity;
 		try {
 			const state = await this.storage.snapshot();
-			if (this.stopped || this.localFolder) return;
+			if (this.stopped || this.localFolder || this.busy || this.catalogIdentity !== identity) return;
 			if (!state || (this.origin && state.origin !== this.origin)) {
 				this.snapshotSaved = false;
 				return;
 			}
 			this.applyCatalog(state.origin, state);
 			this.snapshotSaved = true;
+			await this.run(() => this.storage.reconcileHiddenReferences(state.books));
 		} catch {
 			if (!this.stopped) this.error = "Could not read the synced catalog.";
 		}
@@ -203,18 +215,25 @@ export default class LibraryPlugin extends Plugin {
 	}
 
 	private async regenerateReferences(): Promise<void> {
-		if (this.generatingReferences || this.migrating || this.dataMigration) return;
+		if (this.stopped || this.migrating || this.dataMigration) return;
+		if (this.generatingReferences) {
+			this.regenerateAgain = true;
+			return;
+		}
 		this.generatingReferences = true;
 		try {
 			let source: Book[];
 			let failed: boolean;
 			do {
+				this.regenerateAgain = false;
 				source = this.books;
 				const personals = this.storage.personals();
 				failed = false;
+				if (!source.length || this.localFolder) break;
+				const hidden = this.storage.deletedBookIds();
 				for (const [index, book] of source.entries()) {
 					if (this.stopped || this.migrating || this.dataMigration || source !== this.books) break;
-					if (book.source === "local") continue;
+					if (book.source === "local" || book.availability === "missing" || hidden.has(book.id)) continue;
 					try {
 						await this.storage.ensureReference(book);
 						const linked = this.storage.folderReference(personals.get(book.id));
@@ -222,7 +241,8 @@ export default class LibraryPlugin extends Plugin {
 					} catch { failed = true; }
 					if (index % 20 === 0) await new Promise(resolve => window.setTimeout(resolve, 0));
 				}
-			} while (!this.stopped && source !== this.books);
+			} while (!this.stopped && !this.migrating && !this.dataMigration
+				&& (this.regenerateAgain || source !== this.books));
 			if (failed && !this.stopped) new Notice("Some PDF references need attention. Open the book to see the error.");
 		} finally {
 			this.generatingReferences = false;
@@ -235,8 +255,27 @@ export default class LibraryPlugin extends Plugin {
 		return new LocalLibraryProvider(folder, this.deviceId);
 	}
 
+	private refreshOpenLibrary(local: boolean): void {
+		if (Boolean(this.localFolder) !== local) return;
+		if (this.app.workspace.getLeavesOfType(VIEW).some(leaf =>
+			leaf.view instanceof LibraryView && leaf.view.isOpen)) this.libraryViewOpened();
+	}
+
+	libraryViewOpened(): void {
+		if (this.layoutReady) void this.run(() => this.refresh());
+	}
+
+	private async reconcileReferences(books: Book[], ownsReference: (id: string, url: string) => boolean | Promise<boolean>): Promise<void> {
+		if (this.stopped || this.migrating || this.dataMigration) return;
+		try {
+			await this.storage.reconcileReferences(books, ownsReference);
+		} catch (error) {
+			this.error = error instanceof Error ? error.message : "Could not clean up PDF references.";
+		}
+	}
+
 	refresh(): Promise<void> {
-		if (this.migrating || this.dataMigration || this.changingSource || (!this.localFolder && !this.origin)) return Promise.resolve();
+		if (this.stopped || this.migrating || this.dataMigration || this.changingSource || (!this.localFolder && !this.origin)) return Promise.resolve();
 		const folder = this.localFolder;
 		return this.refreshTask ??= (folder ? this.refreshLocal(folder) : this.refreshCatalog(this.origin)).finally(() => {
 			this.refreshTask = undefined;
@@ -252,6 +291,7 @@ export default class LibraryPlugin extends Plugin {
 			const state = await provider.readCatalog();
 			if (this.stopped) return;
 			this.setBooks(state.books);
+			await this.reconcileReferences(state.books, (id, url) => provider.ownsReference(state.folder, id, url));
 			this.connected = true;
 			this.lastRefresh = new Date();
 		} catch (error) {
@@ -278,6 +318,7 @@ export default class LibraryPlugin extends Plugin {
 			this.snapshotSaved = false;
 			this.setBooks(state.books);
 			this.error = "";
+			await this.reconcileReferences(state.books, (id, url) => provider.ownsReference(state.folder, id, url));
 			this.connected = true;
 			this.lastRefresh = new Date();
 		} finally {
@@ -301,6 +342,7 @@ export default class LibraryPlugin extends Plugin {
 			this.applyCatalog(origin, state);
 			this.connected = true;
 			this.lastRefresh = new Date();
+			await this.reconcileReferences(state.books, (id, url) => url === origin + "/api/v1/books/" + id + "/file");
 			if (this.snapshotSaved || this.migrating || this.dataMigration) return;
 			try {
 				await this.storage.saveSnapshot({ schema: 1, origin, ...state });
@@ -337,6 +379,7 @@ export default class LibraryPlugin extends Plugin {
 			this.connected = true;
 			this.lastRefresh = new Date();
 			this.error = "";
+			await this.reconcileReferences(state.books, (id, url) => url === origin + "/api/v1/books/" + id + "/file");
 			if (!this.snapshotSaved) {
 				try {
 					await this.storage.saveSnapshot({ schema: 1, origin, ...state });
@@ -434,6 +477,7 @@ export default class LibraryPlugin extends Plugin {
 		const leaf = await this.libraryLeaf();
 		await this.app.workspace.revealLeaf(leaf);
 		if (leaf.view instanceof LibraryView) await leaf.view.mountLibrary();
+		this.libraryViewOpened();
 	}
 
 	pdfPlusStatus(): "enabled" | "disabled" | "unknown" {
@@ -501,8 +545,11 @@ export default class LibraryPlugin extends Plugin {
 	}
 
 	async deleteFromLibrary(book: Book): Promise<void> {
-		await this.storage.deleteFromLibrary(book);
-		this.redraw();
+		try {
+			await this.storage.deleteFromLibrary(book);
+		} finally {
+			this.redraw();
+		}
 	}
 
 	async createStudyNote(book: Book, title: string, page = 1): Promise<void> {

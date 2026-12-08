@@ -1,4 +1,4 @@
-﻿import { webcrypto } from "node:crypto";
+import { webcrypto } from "node:crypto";
 import { runInNewContext } from "node:vm";
 import { beforeAll, expect, it, vi } from "vitest";
 import { buildPlugin } from "../esbuild.config.mjs";
@@ -67,6 +67,7 @@ it.each(["iOS", "Android"])("loads the release bundle and reads remotely on simu
 	plugin.storage = {
 		snapshot: async () => undefined, personals: () => new Map(),
 		folderReference: () => undefined, ensureReference, saveSnapshot,
+		deletedBookIds: () => new Set(), reconcileReferences: vi.fn(),
 	};
 	onLayoutReady.mock.calls[0][0]();
 	await vi.waitFor(() => expect(saveSnapshot).toHaveBeenCalledWith({ schema: 1, origin, version: "2", books: [book] }));

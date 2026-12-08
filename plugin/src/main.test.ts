@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import LibraryPlugin from "./main";
 import { referencePath } from "./model";
 import { CatalogPendingError, RemoteLibraryProvider } from "./remote";
+import { LibraryView } from "./view";
 
 const requestUrl = vi.hoisted(() => vi.fn());
 
@@ -39,6 +40,8 @@ it("skips the catalog download and snapshot write when the server version matche
 		storage: {
 			snapshot: async () => ({ origin, version: "same", books: [] }),
 			personals: () => new Map(),
+			reconcileReferences: vi.fn(),
+			reconcileHiddenReferences: vi.fn(),
 			saveSnapshot,
 		},
 	});
@@ -49,6 +52,64 @@ it("skips the catalog download and snapshot write when the server version matche
 	expect(requestUrl).toHaveBeenCalledExactlyOnceWith({ url: origin + "/health", throw: false });
 	expect(saveSnapshot).not.toHaveBeenCalled();
 	expect(library.connected).toBe(true);
+});
+
+it("polls only open library views and uses the active source", () => {
+	const library = new LibraryPlugin({} as never, {} as never);
+	const view = new LibraryView({} as never, library);
+	const leaves = vi.fn().mockReturnValue([]);
+	const refresh = vi.spyOn(library, "refresh").mockResolvedValue();
+	Object.assign(library, { layoutReady: true, origin: "https://library.example", app: { workspace: { getLeavesOfType: leaves } } });
+	const poll = (local: boolean) => (library as unknown as { refreshOpenLibrary(local: boolean): void }).refreshOpenLibrary(local);
+	poll(false);
+	expect(refresh).not.toHaveBeenCalled();
+	leaves.mockReturnValue([{ view }]);
+	Object.assign(view, { isRenderingEnabled: true });
+	poll(true);
+	expect(refresh).not.toHaveBeenCalled();
+	poll(false);
+	expect(refresh).toHaveBeenCalledTimes(1);
+	library.localFolder = "/books";
+	poll(false);
+	poll(true);
+	expect(refresh).toHaveBeenCalledTimes(2);
+});
+
+it("reconciles missing remote records only after a successful catalog read", async () => {
+	const origin = "https://library.example";
+	const id = "12345678-1234-1234-1234-123456789abc";
+	const book = {
+		id, title: "Book", category: "Test", sizeBytes: 100, format: "pdf",
+		readUrl: origin + "/api/v1/books/" + id + "/file",
+		availability: "missing", etag: "", lastModified: "",
+	};
+	const library = new LibraryPlugin({} as never, {} as never);
+	const reconcileReferences = vi.fn();
+	const ensureReference = vi.fn();
+	Object.assign(library, {
+		origin,
+		app: { workspace: { getLeavesOfType: () => [] } },
+		storage: { personals: () => new Map(), deletedBookIds: () => new Set(), reconcileReferences,
+			ensureReference, saveSnapshot: vi.fn() },
+		books: [{ ...book, availability: "available" }],
+	});
+	requestUrl.mockResolvedValueOnce({ status: 200, json: { version: "1", catalogReady: false } });
+	await library.refresh();
+	expect(reconcileReferences).not.toHaveBeenCalled();
+	expect(library.books[0].availability).toBe("available");
+
+	requestUrl.mockResolvedValueOnce({ status: 200, json: { version: "1", catalogReady: true, catalogVersion: "2" } });
+	requestUrl.mockResolvedValueOnce({ status: 200, json: { version: "2", nextCursor: "", books: [book] } });
+	const updating = library.refresh();
+	expect(library.refresh()).toBe(updating);
+	await updating;
+	expect(library.books).toEqual([book]);
+	expect(ensureReference).not.toHaveBeenCalled();
+	expect(reconcileReferences).toHaveBeenCalledOnce();
+	const [books, owns] = reconcileReferences.mock.calls[0];
+	expect(books).toEqual([book]);
+	expect(owns(id, book.readUrl)).toBe(true);
+	expect(owns(id, book.readUrl.replace(origin, "https://other.example"))).toBe(false);
 });
 
 it("prepares the reference while checking the PDF and waits for both before opening", async () => {
