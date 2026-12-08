@@ -1,4 +1,4 @@
-import { ItemView, Menu, Modal, Platform, Setting, SuggestModal, WorkspaceLeaf, setIcon, setTooltip } from "obsidian";
+import { ItemView, Menu, Modal, Platform, Setting, SuggestModal, TFile, WorkspaceLeaf, setIcon, setTooltip } from "obsidian";
 import type LibraryPlugin from "./main";
 import type { UseExistingLibrary } from "./migration";
 import { Book, Progress, endpoint, hasConflict, progressHeads, studyFolder } from "./model";
@@ -579,12 +579,17 @@ export class LibraryView extends ItemView {
 		let name = "";
 		const canSplit = !Platform.isMobile && book.availability === "available";
 		const actionLabel = canSplit ? "Create and study" : "Create note";
-		const waitingLabel = canSplit ? "Creating and opening…" : "Creating note…";
+		const creatingLabel = canSplit ? "Creating and opening…" : "Creating note…";
+		let saved: TFile | undefined;
+		let pending = false;
 		let field!: HTMLInputElement;
 		let submit!: HTMLButtonElement;
 		const create = async () => {
-			if (field.disabled) return;
+			if (pending) return;
+			pending = true;
 			field.disabled = true;
+			const openingOnly = saved !== undefined;
+			const waitingLabel = openingOnly ? "Opening note?" : creatingLabel;
 			submit.disabled = true;
 			submit.empty();
 			setIcon(submit.createSpan({ cls: "ol-study-note-spinner", attr: { "aria-hidden": "true" } }), "loader-circle");
@@ -592,14 +597,16 @@ export class LibraryView extends ItemView {
 			status.setText(waitingLabel);
 			try {
 				await this.plugin.run(async () => {
-					await this.plugin.createStudyNote(book, name, this.current(book)?.page);
+					saved ??= await this.plugin.createStudyNote(book, name);
+					await this.plugin.openStudyNote(saved, openingOnly ? undefined : book, this.current(book)?.page);
 					modal.close();
 				});
 			} finally {
-				field.disabled = false;
+				pending = false;
+				field.disabled = saved !== undefined;
 				submit.disabled = false;
-				submit.setText(actionLabel);
-				status.setText("");
+				submit.setText(saved ? "Open saved note" : actionLabel);
+				status.setText(saved ? "Note saved at " + saved.path + "." : "");
 			}
 		};
 		new Setting(modal.contentEl).setName("Filename").addText(text => {

@@ -209,12 +209,13 @@ it("renders the library when Obsidian opens the workspace view", async () => {
 
 it("keeps new note creation pending and lets the user retry after failure", async () => {
 	let rejectFirstAttempt!: (error: Error) => void;
-	let resolveRetry!: () => void;
+	let resolveRetry!: (note: { path: string }) => void;
 	const firstAttempt = new Promise<void>((_, reject) => { rejectFirstAttempt = reject; });
-	const retry = new Promise<void>(resolve => { resolveRetry = resolve; });
+	const retry = new Promise<{ path: string }>(resolve => { resolveRetry = resolve; });
 	const createStudyNote = vi.fn().mockReturnValueOnce(firstAttempt).mockReturnValueOnce(retry);
 	const plugin = {
 		createStudyNote,
+		openStudyNote: vi.fn(),
 		run: async (action: () => Promise<void>) => { await action().catch(() => {}); },
 	} as unknown as LibraryPlugin;
 	const view = new LibraryView({} as ConstructorParameters<typeof LibraryView>[0], plugin);
@@ -250,9 +251,9 @@ it("keeps new note creation pending and lets the user retry after failure", asyn
 
 	enter();
 	expect(createStudyNote).toHaveBeenCalledTimes(2);
-	expect(createStudyNote).toHaveBeenLastCalledWith(book, "Chapter 2", undefined);
+	expect(createStudyNote).toHaveBeenLastCalledWith(book, "Chapter 2");
 	expect(closeModal).not.toHaveBeenCalled();
-	resolveRetry();
+	resolveRetry({ path: "Study/Notes/Chapter 2.md" });
 	await vi.waitFor(() => expect(closeModal).toHaveBeenCalledTimes(1));
 });
 
@@ -471,4 +472,35 @@ it("omits the PDF link action for unavailable books", () => {
 	expect(menuItems.has("Copy PDF link")).toBe(false);
 	menu.bookMenu({ ...book, availability: "available" });
 	expect(menuItems.has("Copy PDF link")).toBe(true);
+});
+
+it("opens a saved note again without submitting another vault write", async () => {
+	const note = { path: "Study/Notes/Chapter 1.md" };
+	const createStudyNote = vi.fn().mockResolvedValue(note);
+	const openStudyNote = vi.fn().mockRejectedValueOnce(new Error("Could not open note")).mockResolvedValueOnce(undefined);
+	const plugin = {
+		createStudyNote, openStudyNote,
+		run: async (action: () => Promise<void>) => { await action().catch(() => {}); },
+	} as unknown as LibraryPlugin;
+	const view = new LibraryView({} as ConstructorParameters<typeof LibraryView>[0], plugin);
+	const book = { id: "book", availability: "missing" };
+	closeModal.mockClear();
+	(view as unknown as { studyNoteDialog(book: object): void }).studyNoteDialog(book);
+	const modal = showModal.mock.lastCall![0];
+	const field = modal.find("Filename").children[0];
+	const button = modal.find("Create note");
+	const click = button.listeners.get("click");
+	field.value = "Chapter 1";
+	field.listeners.get("input")();
+
+	await click();
+	expect(closeModal).not.toHaveBeenCalled();
+	expect(modal.find("Note saved at " + note.path + ".")).toBeDefined();
+	expect(button.text).toBe("Open saved note");
+	expect(field.disabled).toBe(true);
+	expect(openStudyNote).toHaveBeenNthCalledWith(1, note, book, undefined);
+	await click();
+	expect(openStudyNote).toHaveBeenNthCalledWith(2, note, undefined, undefined);
+	expect(createStudyNote).toHaveBeenCalledExactlyOnceWith(book, "Chapter 1");
+	expect(closeModal).toHaveBeenCalledOnce();
 });

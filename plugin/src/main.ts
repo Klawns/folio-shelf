@@ -1,4 +1,4 @@
-import { Notice, Platform, Plugin, PluginSettingTab, WorkspaceLeaf } from "obsidian";
+import { Notice, Platform, Plugin, PluginSettingTab, TFile, WorkspaceLeaf } from "obsidian";
 import { DataMigration, UseExistingLibrary, moveLibraryData, pendingMigration, planMigration, saveMigration } from "./migration";
 import { Book, Progress, endpoint, hasConflict, idPattern, progressHeads, studyFolder } from "./model";
 import type { LocalLibraryProvider } from "./local";
@@ -613,11 +613,14 @@ export default class LibraryPlugin extends Plugin {
 		}
 	}
 
-	async createStudyNote(book: Book, title: string, page = 1): Promise<void> {
+	async createStudyNote(book: Book, title: string): Promise<TFile> {
 		const ficha = await this.storage.note(book, this.studyRoot);
-		const note = await this.storage.createStudyNote(book, ficha, title, this.studyTemplate);
+		return this.storage.createStudyNote(book, ficha, title, this.studyTemplate);
+	}
+
+	async openStudyNote(note: TFile, book?: Book, page = 1): Promise<void> {
 		let pdfLeaf: WorkspaceLeaf | undefined;
-		if (!Platform.isMobile && book.availability === "available") {
+		if (!Platform.isMobile && book?.availability === "available") {
 			try {
 				pdfLeaf = await this.openPDF(book, page);
 			} catch (error) {
