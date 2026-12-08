@@ -1498,12 +1498,17 @@ var LibraryView = class extends import_obsidian4.ItemView {
     let name = "";
     const canSplit = !import_obsidian4.Platform.isMobile && book.availability === "available";
     const actionLabel = canSplit ? "Create and study" : "Create note";
-    const waitingLabel = canSplit ? "Creating and opening\u2026" : "Creating note\u2026";
+    const creatingLabel = canSplit ? "Creating and opening\u2026" : "Creating note\u2026";
+    let saved;
+    let pending = false;
     let field;
     let submit;
     const create = async () => {
-      if (field.disabled) return;
+      if (pending) return;
+      pending = true;
       field.disabled = true;
+      const openingOnly = saved !== void 0;
+      const waitingLabel = openingOnly ? "Opening note?" : creatingLabel;
       submit.disabled = true;
       submit.empty();
       (0, import_obsidian4.setIcon)(submit.createSpan({ cls: "ol-study-note-spinner", attr: { "aria-hidden": "true" } }), "loader-circle");
@@ -1511,14 +1516,16 @@ var LibraryView = class extends import_obsidian4.ItemView {
       status.setText(waitingLabel);
       try {
         await this.plugin.run(async () => {
-          await this.plugin.createStudyNote(book, name, this.current(book)?.page);
+          saved ?? (saved = await this.plugin.createStudyNote(book, name));
+          await this.plugin.openStudyNote(saved, openingOnly ? void 0 : book, this.current(book)?.page);
           modal.close();
         });
       } finally {
-        field.disabled = false;
+        pending = false;
+        field.disabled = saved !== void 0;
         submit.disabled = false;
-        submit.setText(actionLabel);
-        status.setText("");
+        submit.setText(saved ? "Open saved note" : actionLabel);
+        status.setText(saved ? "Note saved at " + saved.path + "." : "");
       }
     };
     new import_obsidian4.Setting(modal.contentEl).setName("Filename").addText((text) => {
@@ -2683,11 +2690,13 @@ var LibraryPlugin = class extends import_obsidian6.Plugin {
       this.redraw();
     }
   }
-  async createStudyNote(book, title, page = 1) {
+  async createStudyNote(book, title) {
     const ficha = await this.storage.note(book, this.studyRoot);
-    const note = await this.storage.createStudyNote(book, ficha, title, this.studyTemplate);
+    return this.storage.createStudyNote(book, ficha, title, this.studyTemplate);
+  }
+  async openStudyNote(note, book, page = 1) {
     let pdfLeaf;
-    if (!import_obsidian6.Platform.isMobile && book.availability === "available") {
+    if (!import_obsidian6.Platform.isMobile && book?.availability === "available") {
       try {
         pdfLeaf = await this.openPDF(book, page);
       } catch (error) {

@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import LibraryPlugin from "./main";
-import { referencePath } from "./model";
+import { Platform, type TFile } from "obsidian";
+import { type Book, referencePath } from "./model";
 import { CatalogPendingError, RemoteLibraryProvider } from "./remote";
 import { LibraryView } from "./view";
 
@@ -8,6 +9,8 @@ const requestUrl = vi.hoisted(() => vi.fn());
 
 vi.mock("obsidian", () => ({
 	ItemView: class {},
+	Notice: class {},
+	Platform: { isMobile: false },
 	Plugin: class {},
 	PluginSettingTab: class {},
 	requestUrl,
@@ -314,4 +317,30 @@ it("keeps an online catalog when a superseded opaque snapshot arrives", async ()
 	snapshot.mockResolvedValueOnce({ ...oldState, origin: "https://other.example", version: "unknown" });
 	await sync.loadSnapshot();
 	expect(library.books).toBe(onlineBooks);
+});
+
+it.each(["desktop", "mobile"] as const)("opens the saved study note on %s when the PDF cannot be opened", async platform => {
+	const library = new LibraryPlugin({} as never, {} as never);
+	const note = { path: "Study/Notes/Chapter 1.md" } as TFile;
+	const book = { availability: "available" } as Book;
+	const openPDF = vi.fn().mockRejectedValue(new Error("PDF offline"));
+	const openFile = vi.fn().mockRejectedValueOnce(new Error("Tab unavailable")).mockResolvedValueOnce(undefined);
+	const createStudyNote = vi.fn().mockResolvedValue(note);
+	Platform.isMobile = platform === "mobile";
+	Object.assign(library, {
+		app: { workspace: { getLeaf: () => ({ openFile }), createLeafBySplit: vi.fn() } },
+		openPDF,
+		storage: { note: vi.fn().mockResolvedValue({ path: "Study/Notes/Record.md" }), createStudyNote },
+	});
+	try {
+		const saved = await library.createStudyNote(book, "Chapter 1");
+		await expect(library.openStudyNote(saved, book, 8)).rejects.toThrow("Tab unavailable");
+		await library.openStudyNote(saved);
+		expect(openFile).toHaveBeenCalledTimes(2);
+		expect(openFile).toHaveBeenLastCalledWith(note, { active: true });
+		expect(openPDF).toHaveBeenCalledTimes(platform === "mobile" ? 0 : 1);
+		expect(createStudyNote).toHaveBeenCalledOnce();
+	} finally {
+		Platform.isMobile = false;
+	}
 });
