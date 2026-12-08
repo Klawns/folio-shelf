@@ -1,4 +1,4 @@
-import type { Book } from "./model";
+import type { Book, Progress } from "./model";
 import { expect, it, vi } from "vitest";
 import { Platform } from "obsidian";
 import type LibraryPlugin from "./main";
@@ -138,6 +138,8 @@ vi.mock("obsidian", () => {
 					buttonEl,
 					setButtonText: (text: string) => { buttonEl.setText(text); return control; },
 					setCta: () => control,
+					setWarning: () => control,
+					setDisabled: (disabled: boolean) => { buttonEl.disabled = disabled; return control; },
 					onClick: (click: () => void) => buttonEl.addEventListener("click", click),
 				};
 				callback(control);
@@ -376,6 +378,13 @@ it("resumes the most recently read available book at its saved page", async () =
 	expect(JSON.stringify(latest)).toContain("recent");
 	expect(JSON.stringify(earlier)).toContain("earlier");
 	await latest.listeners.get("click")!();
+	Object.assign(view, { sort: "reading" });
+	await view.render();
+	const grid = content.children.flatMap(node => node.children).find(node => node.cls === "ol-grid")!;
+	expect(grid.children).toHaveLength(3);
+	expect(JSON.stringify(grid.children[0])).toContain("unavailable");
+	expect(JSON.stringify(grid.children[1])).toContain("recent");
+	expect(JSON.stringify(grid.children[2])).toContain("earlier");
 	progress.clear();
 	await view.render();
 	expect(content.children.flatMap(node => node.children).some(node => node.cls === "ol-resume")).toBe(false);
@@ -503,4 +512,81 @@ it("opens a saved note again without submitting another vault write", async () =
 	expect(openStudyNote).toHaveBeenNthCalledWith(2, note, undefined, undefined);
 	expect(createStudyNote).toHaveBeenCalledExactlyOnceWith(book, "Chapter 1");
 	expect(closeModal).toHaveBeenCalledOnce();
+});
+
+const progressBook: Book = {
+	id: "12345678-1234-1234-1234-123456789abc", title: "Test book", category: "Test", format: "pdf",
+	readUrl: "https://library.example/file", availability: "available", pageCount: 10,
+	sizeBytes: 10, etag: "tag", lastModified: "2026-01-01T00:00:00Z",
+};
+const checkpoint = (day: number, page: number, completed = false): Progress => ({
+	id: "entry-" + day, bookId: progressBook.id, page, completed,
+	deviceId: "device", updatedAt: new Date(Date.UTC(2026, 0, day)).toISOString(), parents: [],
+});
+
+function progressView(initial: Progress[]) {
+	const progress = new Map([[progressBook.id, initial]]);
+	const record = vi.fn();
+	const plugin = {
+		books: [progressBook], record, appearance: { layout: "grid" },
+		storage: { personals: () => new Map(), progress: () => progress,
+			deletedBookIds: () => new Set(), studyNotes: () => [] },
+		pdfPlusStatus: () => "enabled", libraryViewOpened: vi.fn(),
+		run: (action: () => Promise<unknown>) => action(),
+	} as unknown as LibraryPlugin;
+	const view = new LibraryView({} as ConstructorParameters<typeof LibraryView>[0], plugin);
+	return { view, plugin, progress, record };
+}
+
+it.each([
+	{ entries: [], card: "Not started", details: "Open book" },
+	{ entries: [checkpoint(1, 5)], card: "Page 5", details: "Current page: 5" },
+	{ entries: [checkpoint(1, 10, true)], card: "Finished", details: "Current page: 10" },
+	{ entries: [checkpoint(1, 5), checkpoint(2, 7)], card: "Conflicting reading progress", details: "Resolve progress" },
+])("uses the same progress state in the grid, list, and details for $card", async ({ entries, card, details }) => {
+	const { view, plugin } = progressView(entries);
+	const content = view.contentEl as unknown as { find(text: string): unknown };
+	await view.onOpen();
+	expect(content.find(card)).toBeDefined();
+	plugin.appearance.layout = "list";
+	await view.render();
+	expect(content.find(card)).toBeDefined();
+	(view as unknown as { renderDetails(element: HTMLElement, book: Book, close: () => void): void })
+		.renderDetails(view.contentEl, progressBook, vi.fn());
+	expect(content.find(details)).toBeDefined();
+});
+
+it("keeps dialog parents stable and rereads progress before a reset", async () => {
+	const initial = checkpoint(1, 4);
+	const newHead = checkpoint(2, 7);
+	const agreeing = checkpoint(3, 4);
+	const { view, progress, record } = progressView([initial]);
+	const actions = view as unknown as { resetProgressDialog(book: Book, progress: Progress): void };
+	await view.onOpen();
+	// Saving an existing form leaves an update that arrived later as a separate branch.
+	view.showBookProgress(progressBook);
+	const form = showModal.mock.lastCall![0];
+	progress.set(progressBook.id, [initial, newHead]);
+	await form.find("Save progress").listeners.get("click")();
+	expect(record).toHaveBeenLastCalledWith(progressBook, 4, false, [initial]);
+	record.mockClear();
+
+	// Reset reads the latest heads and requires an explicit selection when they differ.
+	actions.resetProgressDialog(progressBook, initial);
+	await showModal.mock.lastCall![0].find("Reset progress").listeners.get("click")();
+	expect(record).not.toHaveBeenCalled();
+	const conflict = showModal.mock.lastCall![0];
+	const option = conflict.children.find((child: { text: string }) => child.text.startsWith("Page 7"));
+	await option.listeners.get("click")();
+	expect(record).toHaveBeenLastCalledWith(progressBook, 7, false, [newHead, initial]);
+
+	progress.set(progressBook.id, [initial]);
+	actions.resetProgressDialog(progressBook, initial);
+	await showModal.mock.lastCall![0].find("Reset progress").listeners.get("click")();
+	expect(record).toHaveBeenLastCalledWith(progressBook, 1, false, [initial]);
+
+	// Agreeing heads have no conflict but must both be parents of a new completion.
+	progress.set(progressBook.id, [initial, agreeing]);
+	await (view as unknown as { markFinished(book: Book): Promise<void> }).markFinished(progressBook);
+	expect(record).toHaveBeenLastCalledWith(progressBook, 4, true, [agreeing, initial]);
 });

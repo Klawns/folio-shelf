@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Book, Progress, bookFileName, endpoint, hasConflict, progressHeads, referencePath, studyFolder, validBooks, validProgress } from "./model";
+import { Book, Progress, bookFileName, endpoint, hasConflict, progressHeads, readingProgress, referencePath, studyFolder, validBooks, validProgress } from "./model";
 
 const bookId = "aaaaaaaa-0000-4000-8000-000000000001";
 const origin = "https://books.example.test";
@@ -61,5 +61,27 @@ describe("catálogo e referências", () => {
 		expect(() => endpoint("http://books.example.test")).toThrow();
 		expect(() => endpoint(origin + "/api")).toThrow();
 		expect(() => endpoint("https://user:password@books.example.test")).toThrow();
+	});
+});
+
+it("projects unread, reading, completed, and conflicting histories consistently", () => {
+	const first = event(1, 1);
+	const reading = event(2, 5, [first.id]);
+	const completed = event(3, 5, [reading.id], true);
+	const concurrent = event(4, 7, [reading.id]);
+	const samePage = event(5, 5, [first.id]);
+
+	expect(readingProgress([])).toMatchObject({ status: "new", lastRead: "", conflict: false });
+	expect(readingProgress([first], 10)).toMatchObject({ status: "new", current: first, percent: 10 });
+	expect(readingProgress([first, reading], 10)).toMatchObject({
+		status: "reading", current: reading, lastRead: reading.updatedAt, percent: 50,
+	});
+	expect(readingProgress([completed, reading])).toMatchObject({ status: "done", current: completed, percent: 100 });
+	expect(readingProgress([reading, completed, concurrent], 10)).toEqual({
+		status: "reading", conflict: true, current: undefined, percent: undefined,
+		lastRead: concurrent.updatedAt, heads: [concurrent, completed],
+	});
+	expect(readingProgress([first, reading, samePage])).toMatchObject({
+		status: "reading", conflict: false, current: samePage, heads: [samePage, reading],
 	});
 });
