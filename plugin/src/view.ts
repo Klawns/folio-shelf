@@ -1,7 +1,7 @@
 import { ItemView, Menu, Modal, Platform, Setting, SuggestModal, TFile, WorkspaceLeaf, setIcon, setTooltip } from "obsidian";
 import type LibraryPlugin from "./main";
 import type { UseExistingLibrary } from "./migration";
-import { Book, Progress, endpoint, hasConflict, progressHeads, studyFolder } from "./model";
+import { Book, Progress, endpoint, readingProgress, studyFolder } from "./model";
 import { CatalogPendingError } from "./remote";
 import type { Personal } from "./storage";
 
@@ -32,6 +32,7 @@ function showChoiceMenu(button: HTMLButtonElement, options: FilterOption[], valu
 }
 
 const PAGE_SIZE = 10;
+const unreadProgress = readingProgress([]);
 const STATUSES: FilterOption[] = [["", "All statuses"], ["reading", "Reading"], ["new", "Unread"], ["done", "Finished"], ["favorite", "Favorites"]];
 const SORTS: FilterOption[] = [["title", "Title"], ["author", "Author"], ["reading", "Last read"], ["added", "Recently added"]];
 const collator = new Intl.Collator("en", { sensitivity: "base", numeric: true });
@@ -58,7 +59,7 @@ export class LibraryView extends ItemView {
 	private refreshButton!: HTMLButtonElement;
 	private refreshTime!: HTMLElement;
 	private personals = new Map<string, Personal>();
-	private heads = new Map<string, Progress[]>();
+	private progress = new Map<string, ReturnType<typeof readingProgress>>();
 	private books: Book[] = [];
 
 	constructor(leaf: WorkspaceLeaf, private plugin: LibraryPlugin) { super(leaf); }
@@ -166,9 +167,14 @@ export class LibraryView extends ItemView {
 	async render(): Promise<void> {
 		if (!this.isRenderingEnabled) return;
 		this.personals = this.plugin.storage.personals();
-		this.heads = new Map([...this.plugin.storage.progress()].map(([id, entries]) => [id, progressHeads(entries)]));
 		const deleted = this.plugin.storage.deletedBookIds();
 		this.books = this.plugin.books.filter(book => !deleted.has(book.id));
+		const entries = this.plugin.storage.progress();
+		this.progress.clear();
+		for (const book of this.books) {
+			const history = entries.get(book.id);
+			if (history?.length) this.progress.set(book.id, readingProgress(history, book.pageCount));
+		}
 		this.updateFilters();
 		const local = Boolean(this.plugin.localFolder);
 		const configured = local || Boolean(this.plugin.origin);
@@ -181,7 +187,7 @@ export class LibraryView extends ItemView {
 		this.connectionButton.setText(state);
 		this.connectionButton.dataset.connected = String(this.plugin.connected === true);
 		this.connectionButton.setAttribute("aria-label", configured ? state + ". Show library connection" : state);
-		const reading = this.books.filter(book => this.statusFor(book) === "reading").length;
+		const reading = this.books.filter(book => this.progressFor(book).status === "reading").length;
 		this.summary.setText(this.bookCount(this.books.length) + " / " + reading + " in progress");
 		this.message.setText([
 			this.plugin.busy ? "Loading library..." : "",
@@ -227,32 +233,21 @@ export class LibraryView extends ItemView {
 
 	private title(book: Book): string { return this.personals.get(book.id)?.customTitle || book.title; }
 	private categoryFor(book: Book): string { return this.personals.get(book.id)?.customCategory || book.category; }
-	private current(book: Book): Progress | undefined {
-		const heads = this.heads.get(book.id) ?? [];
-		return hasConflict(heads) ? undefined : heads[0];
-	}
-
-	private statusFor(book: Book): string {
-		const current = this.current(book);
-		return current?.completed ? "done"
-			: (current?.page ?? 1) > 1 || hasConflict(this.heads.get(book.id) ?? []) ? "reading" : "new";
-	}
-
-	private lastRead(book: Book): string {
-		return (this.heads.get(book.id) ?? []).reduce((latest, head) => head.updatedAt > latest ? head.updatedAt : latest, "");
+	private progressFor(book: Book): ReturnType<typeof readingProgress> {
+		return this.progress.get(book.id) ?? unreadProgress;
 	}
 
 	private drawResume(): void {
 		this.resume.empty();
-		const reading = this.books.filter(book => this.statusFor(book) === "reading" && book.availability === "available")
-			.sort((a, b) => this.lastRead(b).localeCompare(this.lastRead(a)));
+		const reading = this.books.filter(book => this.progressFor(book).status === "reading" && book.availability === "available")
+			.sort((a, b) => this.progressFor(b).lastRead.localeCompare(this.progressFor(a).lastRead));
 		if (!reading.length) return;
 		const heading = this.resume.createEl("h3", { text: "Continue reading", cls: "ol-section-heading" });
 		heading.createSpan({ text: String(reading.length), cls: "ol-result-count ol-secondary" });
 		const shelf = this.resume.createDiv("ol-resume");
 		for (const book of reading) {
 			const title = this.title(book);
-			const current = this.current(book);
+			const current = this.progressFor(book).current;
 			const label = (current ? "Continue reading " : "Resolve reading progress for ") + title;
 			const item = this.button(shelf, "", () => this.continue(book));
 			item.addClass("ol-resume-book");
@@ -285,11 +280,11 @@ export class LibraryView extends ItemView {
 		const filtered = books.filter(book => {
 			if (this.category && this.category !== this.categoryFor(book)) return false;
 			const matchesStatus = !this.status || (this.status === "favorite"
-				? this.personals.get(book.id)?.favorite : this.statusFor(book) === this.status);
+				? this.personals.get(book.id)?.favorite : this.progressFor(book).status === this.status);
 			return matchesStatus && normalize(this.title(book) + " " + (book.author ?? "")).includes(query);
 		}).sort((a, b) => {
 			const order = this.sort === "author" ? collator.compare(a.author ?? "", b.author ?? "")
-				: this.sort === "reading" ? this.lastRead(b).localeCompare(this.lastRead(a))
+				: this.sort === "reading" ? this.progressFor(b).lastRead.localeCompare(this.progressFor(a).lastRead)
 				: this.sort === "added" ? (this.plugin.addedAt[b.id] ?? 0) - (this.plugin.addedAt[a.id] ?? 0) : 0;
 			return order || collator.compare(this.title(a), this.title(b));
 		});
@@ -317,13 +312,10 @@ export class LibraryView extends ItemView {
 	}
 
 	private renderProgress(parent: HTMLElement, book: Book, showPage = true): void {
-		const progress = this.current(book);
-		const conflict = hasConflict(this.heads.get(book.id) ?? []);
-		const percent = conflict ? undefined : progress?.completed ? 100
-			: progress && book.pageCount ? Math.min(100, Math.round(progress.page / book.pageCount * 100)) : undefined;
+		const { current: progress, conflict, percent, status: readingStatus } = this.progressFor(book);
 		const status = book.availability === "missing" ? "Unavailable"
 			: conflict ? "Conflicting reading progress" : progress?.completed ? "Finished"
-			: this.statusFor(book) === "reading" ? "Page " + progress?.page : "Not started";
+			: readingStatus === "reading" ? "Page " + progress?.page : "Not started";
 		const row = parent.createSpan({ cls: "ol-progress" });
 		const label = row.createSpan({ cls: "ol-progress-label ol-secondary" });
 		label.createSpan({ text: showPage || !progress || progress.completed || book.availability === "missing" ? status : "" });
@@ -363,8 +355,7 @@ export class LibraryView extends ItemView {
 		const options = new Menu();
 		const add = (label: string, icon: string, action: () => void | Promise<void>) => options.addItem(item =>
 			item.setTitle(label).setIcon(icon).onClick(() => void this.plugin.run(async () => action())));
-		const progress = this.current(book);
-		const conflict = hasConflict(this.heads.get(book.id) ?? []);
+		const { current: progress, conflict } = this.progressFor(book);
 		if (book.availability === "available") {
 			add("Open book", "book-open", () => this.continue(book));
 			if (!Platform.isMobile) add("Open to the side", "columns-2", () => this.continue(book, true));
@@ -385,12 +376,21 @@ export class LibraryView extends ItemView {
 		}
 		options.addSeparator();
 		add(conflict ? "Resolve reading progress..." : "Confirm page...", "book-open-check", () => this.showBookProgress(book));
-		if (!conflict && !progress?.completed) add("Mark as finished", "check", () =>
-			this.plugin.record(book, progress?.page ?? 1, true, progress ? [progress] : []));
+		if (!conflict && !progress?.completed) add("Mark as finished", "check", () => this.markFinished(book));
 		if (!conflict && progress && (progress.completed || progress.page > 1)) add("Reset progress...", "rotate-ccw", () => this.resetProgressDialog(book, progress));
 		options.addSeparator();
 		add("Delete from library...", "trash-2", () => this.deleteDialog(book));
 		return options;
+	}
+
+	private async markFinished(book: Book): Promise<void> {
+		const { conflict, current, heads } = this.readProgress(book);
+		if (conflict) this.showBookProgress(book);
+		else if (!current?.completed) await this.plugin.record(book, current?.page ?? 1, true, heads);
+	}
+
+	private readProgress(book: Book): ReturnType<typeof readingProgress> {
+		return readingProgress(this.plugin.storage.progress().get(book.id) ?? [], book.pageCount);
 	}
 
 	private resetProgressDialog(book: Book, progress: Progress): void {
@@ -402,7 +402,7 @@ export class LibraryView extends ItemView {
 			.addButton(button => button.setButtonText("Reset progress").setWarning().onClick(async () => {
 				button.setDisabled(true);
 				await this.plugin.run(async () => {
-					const heads = progressHeads(this.plugin.storage.progress().get(book.id) ?? []);
+					const { heads } = this.readProgress(book);
 					if (heads.length !== 1 || heads[0].id !== progress.id) {
 						modal.close();
 						this.showBookProgress(book);
@@ -455,8 +455,9 @@ export class LibraryView extends ItemView {
 	}
 
 	private async continue(book: Book, side = false): Promise<void> {
-		if (hasConflict(this.heads.get(book.id) ?? [])) this.showBookProgress(book);
-		else await this.plugin.openBook(book, this.current(book)?.page, side);
+		const { conflict, current } = this.progressFor(book);
+		if (conflict) this.showBookProgress(book);
+		else await this.plugin.openBook(book, current?.page, side);
 	}
 
 	private button(parent: HTMLElement, text: string, action: () => void | Promise<void>): HTMLButtonElement {
@@ -598,7 +599,7 @@ export class LibraryView extends ItemView {
 			try {
 				await this.plugin.run(async () => {
 					saved ??= await this.plugin.createStudyNote(book, name);
-					await this.plugin.openStudyNote(saved, openingOnly ? undefined : book, this.current(book)?.page);
+					await this.plugin.openStudyNote(saved, openingOnly ? undefined : book, this.progressFor(book).current?.page);
 					modal.close();
 				});
 			} finally {
@@ -630,8 +631,7 @@ export class LibraryView extends ItemView {
 	showBookProgress(book: Book): void {
 		const modal = new Modal(this.app);
 		modal.setTitle("Reading progress for " + this.title(book));
-		const heads = progressHeads(this.plugin.storage.progress().get(book.id) ?? []);
-		const conflict = hasConflict(heads);
+		const { heads, conflict, current } = this.readProgress(book);
 		if (conflict) {
 			modal.contentEl.createEl("p", { text: "Choose which reading update to keep." });
 			for (const head of heads) {
@@ -643,7 +643,6 @@ export class LibraryView extends ItemView {
 				});
 			}
 		} else {
-			const current = heads[0];
 			let value = String(current?.page ?? 1);
 			let complete = current?.completed ?? false;
 			if (current) modal.contentEl.createEl("p", {
@@ -707,11 +706,11 @@ export class LibraryView extends ItemView {
 		const progress = content.createDiv("ol-detail-section");
 		progress.createEl("h4", { text: "Reading progress" });
 		this.renderProgress(progress, book, false);
-		const current = this.current(book);
+		const { current, conflict, status } = this.progressFor(book);
 		if (current) progress.createDiv({ text: "Current page: " + current.page, cls: "ol-secondary" });
-		const reading = this.button(progress, current ? "Continue reading" : this.heads.has(book.id) ? "Resolve progress" : "Open book",
+		const reading = this.button(progress, current ? "Continue reading" : conflict ? "Resolve progress" : "Open book",
 			async () => {
-				if (hasConflict(this.heads.get(book.id) ?? [])) {
+				if (this.progressFor(book).conflict) {
 					if (inModal) close();
 					this.showBookProgress(book);
 				} else {
@@ -741,8 +740,8 @@ export class LibraryView extends ItemView {
 		const list = metadata.createEl("dl", { cls: "ol-detail-grid" });
 		for (const [label, value] of [
 			["Source", book.source === "local" ? "Local folder" : "Remote server"],
-			["Status", book.availability === "missing" ? "Unavailable" : this.statusFor(book) === "reading"
-				? "Reading" : current?.completed ? "Finished" : "Not started"],
+			["Status", book.availability === "missing" ? "Unavailable" : status === "reading"
+				? "Reading" : status === "done" ? "Finished" : "Not started"],
 			["Format", "PDF"],
 			["Pages", book.pageCount?.toLocaleString() ?? "Unknown"],
 			["Size", (book.sizeBytes / 1048576).toLocaleString(undefined, { maximumFractionDigits: 2 }) + " MiB"],

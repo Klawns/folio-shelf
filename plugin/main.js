@@ -49,6 +49,15 @@ function progressHeads(entries2) {
 function hasConflict(heads) {
   return new Set(heads.map((entry) => entry.page + "/" + entry.completed)).size > 1;
 }
+function readingProgress(entries2, pageCount) {
+  const heads = progressHeads(entries2);
+  const conflict2 = hasConflict(heads);
+  const current = conflict2 ? void 0 : heads[0];
+  const status = current?.completed ? "done" : conflict2 || (current?.page ?? 1) > 1 ? "reading" : "new";
+  const lastRead = heads.reduce((latest, head) => head.updatedAt > latest ? head.updatedAt : latest, "");
+  const percent = current?.completed ? 100 : current && pageCount ? Math.min(100, Math.round(current.page / pageCount * 100)) : void 0;
+  return { heads, conflict: conflict2, current, status, lastRead, percent };
+}
 function referencePath(id, root = ROOT) {
   return root + "/_refs/" + id + ".pdf";
 }
@@ -962,6 +971,7 @@ function showChoiceMenu(button, options, value, select, left = false) {
   menu.showAtPosition({ x: rect.left, y: rect.bottom + 4, width: rect.width, overlap: true, left }, button.ownerDocument);
 }
 var PAGE_SIZE = 10;
+var unreadProgress = readingProgress([]);
 var STATUSES = [["", "All statuses"], ["reading", "Reading"], ["new", "Unread"], ["done", "Finished"], ["favorite", "Favorites"]];
 var SORTS = [["title", "Title"], ["author", "Author"], ["reading", "Last read"], ["added", "Recently added"]];
 var collator = new Intl.Collator("en", { sensitivity: "base", numeric: true });
@@ -990,7 +1000,7 @@ var LibraryView = class extends import_obsidian4.ItemView {
     __publicField(this, "refreshButton");
     __publicField(this, "refreshTime");
     __publicField(this, "personals", /* @__PURE__ */ new Map());
-    __publicField(this, "heads", /* @__PURE__ */ new Map());
+    __publicField(this, "progress", /* @__PURE__ */ new Map());
     __publicField(this, "books", []);
   }
   getViewType() {
@@ -1112,9 +1122,14 @@ var LibraryView = class extends import_obsidian4.ItemView {
   async render() {
     if (!this.isRenderingEnabled) return;
     this.personals = this.plugin.storage.personals();
-    this.heads = new Map([...this.plugin.storage.progress()].map(([id, entries2]) => [id, progressHeads(entries2)]));
     const deleted = this.plugin.storage.deletedBookIds();
     this.books = this.plugin.books.filter((book) => !deleted.has(book.id));
+    const entries2 = this.plugin.storage.progress();
+    this.progress.clear();
+    for (const book of this.books) {
+      const history = entries2.get(book.id);
+      if (history?.length) this.progress.set(book.id, readingProgress(history, book.pageCount));
+    }
     this.updateFilters();
     const local = Boolean(this.plugin.localFolder);
     const configured = local || Boolean(this.plugin.origin);
@@ -1125,7 +1140,7 @@ var LibraryView = class extends import_obsidian4.ItemView {
     this.connectionButton.setText(state);
     this.connectionButton.dataset.connected = String(this.plugin.connected === true);
     this.connectionButton.setAttribute("aria-label", configured ? state + ". Show library connection" : state);
-    const reading = this.books.filter((book) => this.statusFor(book) === "reading").length;
+    const reading = this.books.filter((book) => this.progressFor(book).status === "reading").length;
     this.summary.setText(this.bookCount(this.books.length) + " / " + reading + " in progress");
     this.message.setText([
       this.plugin.busy ? "Loading library..." : "",
@@ -1172,27 +1187,19 @@ var LibraryView = class extends import_obsidian4.ItemView {
   categoryFor(book) {
     return this.personals.get(book.id)?.customCategory || book.category;
   }
-  current(book) {
-    const heads = this.heads.get(book.id) ?? [];
-    return hasConflict(heads) ? void 0 : heads[0];
-  }
-  statusFor(book) {
-    const current = this.current(book);
-    return current?.completed ? "done" : (current?.page ?? 1) > 1 || hasConflict(this.heads.get(book.id) ?? []) ? "reading" : "new";
-  }
-  lastRead(book) {
-    return (this.heads.get(book.id) ?? []).reduce((latest, head) => head.updatedAt > latest ? head.updatedAt : latest, "");
+  progressFor(book) {
+    return this.progress.get(book.id) ?? unreadProgress;
   }
   drawResume() {
     this.resume.empty();
-    const reading = this.books.filter((book) => this.statusFor(book) === "reading" && book.availability === "available").sort((a, b) => this.lastRead(b).localeCompare(this.lastRead(a)));
+    const reading = this.books.filter((book) => this.progressFor(book).status === "reading" && book.availability === "available").sort((a, b) => this.progressFor(b).lastRead.localeCompare(this.progressFor(a).lastRead));
     if (!reading.length) return;
     const heading = this.resume.createEl("h3", { text: "Continue reading", cls: "ol-section-heading" });
     heading.createSpan({ text: String(reading.length), cls: "ol-result-count ol-secondary" });
     const shelf = this.resume.createDiv("ol-resume");
     for (const book of reading) {
       const title = this.title(book);
-      const current = this.current(book);
+      const current = this.progressFor(book).current;
       const label = (current ? "Continue reading " : "Resolve reading progress for ") + title;
       const item = this.button(shelf, "", () => this.continue(book));
       item.addClass("ol-resume-book");
@@ -1223,10 +1230,10 @@ var LibraryView = class extends import_obsidian4.ItemView {
     const query = normalize(this.query.trim());
     const filtered = books.filter((book) => {
       if (this.category && this.category !== this.categoryFor(book)) return false;
-      const matchesStatus = !this.status || (this.status === "favorite" ? this.personals.get(book.id)?.favorite : this.statusFor(book) === this.status);
+      const matchesStatus = !this.status || (this.status === "favorite" ? this.personals.get(book.id)?.favorite : this.progressFor(book).status === this.status);
       return matchesStatus && normalize(this.title(book) + " " + (book.author ?? "")).includes(query);
     }).sort((a, b) => {
-      const order = this.sort === "author" ? collator.compare(a.author ?? "", b.author ?? "") : this.sort === "reading" ? this.lastRead(b).localeCompare(this.lastRead(a)) : this.sort === "added" ? (this.plugin.addedAt[b.id] ?? 0) - (this.plugin.addedAt[a.id] ?? 0) : 0;
+      const order = this.sort === "author" ? collator.compare(a.author ?? "", b.author ?? "") : this.sort === "reading" ? this.progressFor(b).lastRead.localeCompare(this.progressFor(a).lastRead) : this.sort === "added" ? (this.plugin.addedAt[b.id] ?? 0) - (this.plugin.addedAt[a.id] ?? 0) : 0;
       return order || collator.compare(this.title(a), this.title(b));
     });
     this.resultCount.setText(String(filtered.length));
@@ -1252,10 +1259,8 @@ var LibraryView = class extends import_obsidian4.ItemView {
     this.button(navigation, "Next", () => move(1)).disabled = this.page === pageCount;
   }
   renderProgress(parent, book, showPage = true) {
-    const progress = this.current(book);
-    const conflict2 = hasConflict(this.heads.get(book.id) ?? []);
-    const percent = conflict2 ? void 0 : progress?.completed ? 100 : progress && book.pageCount ? Math.min(100, Math.round(progress.page / book.pageCount * 100)) : void 0;
-    const status = book.availability === "missing" ? "Unavailable" : conflict2 ? "Conflicting reading progress" : progress?.completed ? "Finished" : this.statusFor(book) === "reading" ? "Page " + progress?.page : "Not started";
+    const { current: progress, conflict: conflict2, percent, status: readingStatus } = this.progressFor(book);
+    const status = book.availability === "missing" ? "Unavailable" : conflict2 ? "Conflicting reading progress" : progress?.completed ? "Finished" : readingStatus === "reading" ? "Page " + progress?.page : "Not started";
     const row = parent.createSpan({ cls: "ol-progress" });
     const label = row.createSpan({ cls: "ol-progress-label ol-secondary" });
     label.createSpan({ text: showPage || !progress || progress.completed || book.availability === "missing" ? status : "" });
@@ -1291,8 +1296,7 @@ var LibraryView = class extends import_obsidian4.ItemView {
   bookMenu(book) {
     const options = new import_obsidian4.Menu();
     const add = (label, icon, action) => options.addItem((item) => item.setTitle(label).setIcon(icon).onClick(() => void this.plugin.run(async () => action())));
-    const progress = this.current(book);
-    const conflict2 = hasConflict(this.heads.get(book.id) ?? []);
+    const { current: progress, conflict: conflict2 } = this.progressFor(book);
     if (book.availability === "available") {
       add("Open book", "book-open", () => this.continue(book));
       if (!import_obsidian4.Platform.isMobile) add("Open to the side", "columns-2", () => this.continue(book, true));
@@ -1313,11 +1317,19 @@ var LibraryView = class extends import_obsidian4.ItemView {
     }
     options.addSeparator();
     add(conflict2 ? "Resolve reading progress..." : "Confirm page...", "book-open-check", () => this.showBookProgress(book));
-    if (!conflict2 && !progress?.completed) add("Mark as finished", "check", () => this.plugin.record(book, progress?.page ?? 1, true, progress ? [progress] : []));
+    if (!conflict2 && !progress?.completed) add("Mark as finished", "check", () => this.markFinished(book));
     if (!conflict2 && progress && (progress.completed || progress.page > 1)) add("Reset progress...", "rotate-ccw", () => this.resetProgressDialog(book, progress));
     options.addSeparator();
     add("Delete from library...", "trash-2", () => this.deleteDialog(book));
     return options;
+  }
+  async markFinished(book) {
+    const { conflict: conflict2, current, heads } = this.readProgress(book);
+    if (conflict2) this.showBookProgress(book);
+    else if (!current?.completed) await this.plugin.record(book, current?.page ?? 1, true, heads);
+  }
+  readProgress(book) {
+    return readingProgress(this.plugin.storage.progress().get(book.id) ?? [], book.pageCount);
   }
   resetProgressDialog(book, progress) {
     const modal = new import_obsidian4.Modal(this.app);
@@ -1326,7 +1338,7 @@ var LibraryView = class extends import_obsidian4.ItemView {
     new import_obsidian4.Setting(modal.contentEl).addButton((button) => button.setButtonText("Cancel").onClick(() => modal.close())).addButton((button) => button.setButtonText("Reset progress").setWarning().onClick(async () => {
       button.setDisabled(true);
       await this.plugin.run(async () => {
-        const heads = progressHeads(this.plugin.storage.progress().get(book.id) ?? []);
+        const { heads } = this.readProgress(book);
         if (heads.length !== 1 || heads[0].id !== progress.id) {
           modal.close();
           this.showBookProgress(book);
@@ -1374,8 +1386,9 @@ var LibraryView = class extends import_obsidian4.ItemView {
     });
   }
   async continue(book, side = false) {
-    if (hasConflict(this.heads.get(book.id) ?? [])) this.showBookProgress(book);
-    else await this.plugin.openBook(book, this.current(book)?.page, side);
+    const { conflict: conflict2, current } = this.progressFor(book);
+    if (conflict2) this.showBookProgress(book);
+    else await this.plugin.openBook(book, current?.page, side);
   }
   button(parent, text, action) {
     const button = parent.createEl("button", { text });
@@ -1517,7 +1530,7 @@ var LibraryView = class extends import_obsidian4.ItemView {
       try {
         await this.plugin.run(async () => {
           saved ?? (saved = await this.plugin.createStudyNote(book, name));
-          await this.plugin.openStudyNote(saved, openingOnly ? void 0 : book, this.current(book)?.page);
+          await this.plugin.openStudyNote(saved, openingOnly ? void 0 : book, this.progressFor(book).current?.page);
           modal.close();
         });
       } finally {
@@ -1550,8 +1563,7 @@ var LibraryView = class extends import_obsidian4.ItemView {
   showBookProgress(book) {
     const modal = new import_obsidian4.Modal(this.app);
     modal.setTitle("Reading progress for " + this.title(book));
-    const heads = progressHeads(this.plugin.storage.progress().get(book.id) ?? []);
-    const conflict2 = hasConflict(heads);
+    const { heads, conflict: conflict2, current } = this.readProgress(book);
     if (conflict2) {
       modal.contentEl.createEl("p", { text: "Choose which reading update to keep." });
       for (const head of heads) {
@@ -1562,7 +1574,6 @@ var LibraryView = class extends import_obsidian4.ItemView {
         });
       }
     } else {
-      const current = heads[0];
       let value = String(current?.page ?? 1);
       let complete = current?.completed ?? false;
       if (current) modal.contentEl.createEl("p", {
@@ -1626,13 +1637,13 @@ var LibraryView = class extends import_obsidian4.ItemView {
     const progress = content.createDiv("ol-detail-section");
     progress.createEl("h4", { text: "Reading progress" });
     this.renderProgress(progress, book, false);
-    const current = this.current(book);
+    const { current, conflict: conflict2, status } = this.progressFor(book);
     if (current) progress.createDiv({ text: "Current page: " + current.page, cls: "ol-secondary" });
     const reading = this.button(
       progress,
-      current ? "Continue reading" : this.heads.has(book.id) ? "Resolve progress" : "Open book",
+      current ? "Continue reading" : conflict2 ? "Resolve progress" : "Open book",
       async () => {
-        if (hasConflict(this.heads.get(book.id) ?? [])) {
+        if (this.progressFor(book).conflict) {
           if (inModal) close();
           this.showBookProgress(book);
         } else {
@@ -1666,7 +1677,7 @@ var LibraryView = class extends import_obsidian4.ItemView {
     const list = metadata.createEl("dl", { cls: "ol-detail-grid" });
     for (const [label, value] of [
       ["Source", book.source === "local" ? "Local folder" : "Remote server"],
-      ["Status", book.availability === "missing" ? "Unavailable" : this.statusFor(book) === "reading" ? "Reading" : current?.completed ? "Finished" : "Not started"],
+      ["Status", book.availability === "missing" ? "Unavailable" : status === "reading" ? "Reading" : status === "done" ? "Finished" : "Not started"],
       ["Format", "PDF"],
       ["Pages", book.pageCount?.toLocaleString() ?? "Unknown"],
       ["Size", (book.sizeBytes / 1048576).toLocaleString(void 0, { maximumFractionDigits: 2 }) + " MiB"],

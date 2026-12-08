@@ -83,6 +83,17 @@ export function hasConflict(heads: Progress[]): boolean {
 	return new Set(heads.map(entry => entry.page + "/" + entry.completed)).size > 1;
 }
 
+export function readingProgress(entries: Progress[], pageCount?: number) {
+	const heads = progressHeads(entries);
+	const conflict = hasConflict(heads);
+	const current = conflict ? undefined : heads[0];
+	const status = current?.completed ? "done" : conflict || (current?.page ?? 1) > 1 ? "reading" : "new";
+	const lastRead = heads.reduce((latest, head) => head.updatedAt > latest ? head.updatedAt : latest, "");
+	const percent = current?.completed ? 100
+		: current && pageCount ? Math.min(100, Math.round(current.page / pageCount * 100)) : undefined;
+	return { heads, conflict, current, status, lastRead, percent };
+}
+
 export function referencePath(id: string, root = ROOT): string {
 	return root + "/_refs/" + id + ".pdf";
 }
