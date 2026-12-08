@@ -336,3 +336,25 @@ it("migrates legacy data and resumes when Obsidian closes during a rename", asyn
 	expect(content.get(original)).toBe("%PDF-1.7");
 	expect((await start()).storage.snapshotPath).toBe(snapshot.path);
 });
+
+it.each(["remote", "local"])("removes a pending %s managed reference after catalog removal", async source => {
+	const { storage, app, files } = testVault();
+	const current: Book = source === "local" ? { ...book, source: "local", readUrl: "file:///Books/Book.pdf" } : book;
+	const originalCreate = app.vault.createBinary;
+	let signalStarted!: () => void;
+	let releaseCreation!: () => void;
+	const started = new Promise<void>(resolve => { signalStarted = resolve; });
+	const release = new Promise<void>(resolve => { releaseCreation = resolve; });
+	vi.spyOn(app.vault, "createBinary").mockImplementation(async (path, bytes) => {
+		signalStarted();
+		await release;
+		return originalCreate(path, bytes);
+	});
+	const creation = storage.ensureReference(current);
+	await started;
+	const cleanup = storage.reconcileReferences([], (candidate, url) => candidate === id && url === current.readUrl);
+	await Promise.resolve();
+	releaseCreation();
+	await Promise.all([creation, cleanup]);
+	expect(files.has(storage.referencePath(id))).toBe(false);
+});

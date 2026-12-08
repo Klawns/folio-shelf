@@ -85,12 +85,21 @@ async function scanLocalFolder(input: string, deviceId: string): Promise<{ folde
 	return { folder, books };
 }
 
+function localPDFPath(url: string): string {
+	const { fileURLToPath } = require("node:url");
+	if (!url.startsWith("file://///")) return fileURLToPath(url);
+	const parts = url.slice(10).split("/").map(decodeURIComponent);
+	if (parts.length < 3 || parts.some(part => !part || /[\\/\x00]/.test(part) || part === "." || part === "..")) {
+		throw new Error("Invalid UNC file URL.");
+	}
+	return "\\\\" + parts.join("\\");
+}
+
 async function checkLocalPDF(url: string): Promise<void> {
 	if (!Platform.isDesktopApp) throw new Error("Local folders are available on desktop.");
-	const { fileURLToPath } = require("node:url");
 	const { stat } = require("node:fs/promises");
 	try {
-		const path = url.startsWith("file://///") ? decodeURIComponent(url.slice(8)) : fileURLToPath(url);
+		const path = localPDFPath(url);
 		if ((await stat(path)).isFile()) return;
 	} catch {
 		// The file may have moved since the last scan.
@@ -108,10 +117,10 @@ export class LocalLibraryProvider implements LibraryProvider<{ folder: string; b
 	async ownsReference(folder: string, id: string, url: string): Promise<boolean> {
 		if (!url.startsWith("file:///") || !/\.pdf$/i.test(url)) return false;
 		const path = require("node:path");
-		const { fileURLToPath, pathToFileURL } = require("node:url");
+		const { pathToFileURL } = require("node:url");
 		let absolute: string;
 		try {
-			absolute = fileURLToPath(url.startsWith("file://///") ? "file://" + url.slice(10) : url);
+			absolute = localPDFPath(url);
 		} catch {
 			return false;
 		}

@@ -1,3 +1,4 @@
+import { pathToFileURL } from "node:url";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -75,3 +76,22 @@ it.each(sources)("indexes and opens external PDFs from a %s path and keeps the s
 		await rm(folder, { recursive: true, force: true });
 	}
 }, 40_000);
+
+it.runIf(process.platform === "win32").each(["localhost", "fixture-host"])(
+	"recognizes managed UNC references for %s only within the source",
+	async host => {
+		const { LocalLibraryProvider } = await import("./local");
+		const device = "fixture-device";
+		const folder = "\\\\" + host + "\\Share";
+		const absolute = folder + "\\Book #1.pdf";
+		const url = "file://///" + host + "/Share/Book%20%231.pdf";
+		const digest = new Uint8Array(await crypto.subtle.digest("SHA-256",
+			new TextEncoder().encode(device + "\n" + pathToFileURL(absolute).href)));
+		const hex = Array.from(digest.slice(0, 16), byte => byte.toString(16).padStart(2, "0")).join("");
+		const id = [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
+		const provider = new LocalLibraryProvider(folder, device);
+		expect(await provider.ownsReference(folder, id, url)).toBe(true);
+		expect(await provider.ownsReference(folder + "\\Elsewhere", id, url)).toBe(false);
+		expect(await provider.ownsReference(folder, "another-id", url)).toBe(false);
+	},
+);

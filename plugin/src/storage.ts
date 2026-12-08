@@ -116,6 +116,11 @@ export class LibraryStorage {
 		matches: (id: string, url: string) => boolean | Promise<boolean>,
 	): Promise<void> {
 		const cleanup = this.referenceCleanup.then(async () => {
+			const pending = [...this.pendingRefs].filter(([path]) => {
+				const id = path.slice(path.lastIndexOf("/") + 1, -4);
+				return idPattern.test(id) && path === this.referencePath(id) && shouldRemove(id);
+			});
+			await Promise.allSettled(pending.map(([, task]) => task));
 			const folder = this.app.vault.getAbstractFileByPath(this.root + "/_refs");
 			if (!(folder instanceof TFolder)) return;
 			let failed = false;

@@ -369,8 +369,8 @@ export class LibraryView extends ItemView {
 			add("Open book", "book-open", () => this.continue(book));
 			if (!Platform.isMobile) add("Open to the side", "columns-2", () => this.continue(book, true));
 			if ((progress?.page ?? 1) > 1) add("Open at first page", "file-text", () => this.plugin.openBook(book));
+			add("Copy PDF link", "link", () => this.plugin.copyLink(book));
 		}
-		add("Copy PDF link", "link", () => this.plugin.copyLink(book));
 		options.addSeparator();
 		add("Open book record", "notebook-pen", () => this.plugin.openNote(book));
 		add("Create note", "file-plus", () => this.studyNoteDialog(book));

@@ -104,6 +104,10 @@ export class RemoteLibraryProvider implements LibraryProvider<{ version: string;
 		}
 	};
 
+	ownsReference(id: string, url: string): boolean {
+		return url === this.origin + "/api/v1/books/" + id + "/file";
+	}
+
 	checkVersion() {
 		return checkServer(this.requestCatalog);
 	}

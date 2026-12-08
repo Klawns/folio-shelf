@@ -45,6 +45,8 @@ export default class LibraryPlugin extends Plugin {
 	private refreshTask?: Promise<void>;
 	private changingSource = false;
 	private catalogIdentity?: { origin: string; version: string };
+	private readonly supersededVersions = new Map<string, Set<string>>();
+	private snapshotTask?: Promise<void>;
 	private snapshotSaved = false;
 	private reloadTimer?: number;
 	private snapshotDirty = false;
@@ -122,12 +124,10 @@ export default class LibraryPlugin extends Plugin {
 				window.clearTimeout(this.reloadTimer);
 				this.reloadTimer = window.setTimeout(() => {
 					if (this.migrating || this.dataMigration) return;
-					const dirty = this.snapshotDirty;
 					const referencesDirty = this.referencesDirty;
-					this.snapshotDirty = false;
 					this.referencesDirty = false;
 					void this.run(async () => {
-						if (dirty && !this.busy) await this.loadSnapshot();
+						await this.flushSnapshot();
 						try {
 							if (referencesDirty) await this.storage.reconcileHiddenReferences(this.books);
 						} finally {
@@ -154,7 +154,8 @@ export default class LibraryPlugin extends Plugin {
 				if (file.path.endsWith(".md")) this.redrawDetails();
 			}));
 			void this.run(async () => {
-				await this.loadSnapshot();
+				this.snapshotDirty = true;
+				await this.flushSnapshot();
 				this.redraw();
 				await this.refresh();
 			});
@@ -176,20 +177,38 @@ export default class LibraryPlugin extends Plugin {
 
 	private async loadSnapshot(): Promise<void> {
 		if (this.localFolder || this.dataMigration) return;
-		const identity = this.catalogIdentity;
 		try {
 			const state = await this.storage.snapshot();
-			if (this.stopped || this.localFolder || this.busy || this.catalogIdentity !== identity) return;
+			if (this.stopped || this.localFolder || this.migrating || this.dataMigration) return;
+			if (this.busy || this.changingSource) {
+				this.snapshotDirty = true;
+				return;
+			}
 			if (!state || (this.origin && state.origin !== this.origin)) {
 				this.snapshotSaved = false;
 				return;
 			}
+			if (!this.hasCatalog(state.origin, state.version) && (this.connected
+				|| this.supersededVersions.get(state.origin)?.has(state.version))) {
+				this.snapshotSaved = false;
+				return;
+			}
+			const changed = !this.hasCatalog(state.origin, state.version);
 			this.applyCatalog(state.origin, state);
 			this.snapshotSaved = true;
 			await this.run(() => this.storage.reconcileHiddenReferences(state.books));
+			if (changed) void this.regenerateReferences();
 		} catch {
 			if (!this.stopped) this.error = "Could not read the synced catalog.";
 		}
+	}
+
+	private flushSnapshot(): Promise<void> {
+		if (this.snapshotTask) return this.snapshotTask;
+		if (!this.snapshotDirty || this.busy || this.changingSource || this.migrating || this.dataMigration) return Promise.resolve();
+		this.snapshotDirty = false;
+		this.snapshotTask = this.loadSnapshot().finally(() => { this.snapshotTask = undefined; });
+		return this.snapshotTask.then(() => this.flushSnapshot());
 	}
 
 	private hasCatalog(origin: string, version: string): boolean {
@@ -211,7 +230,6 @@ export default class LibraryPlugin extends Plugin {
 		this.catalogIdentity = { origin, version: state.version };
 		this.snapshotSaved = false;
 		this.setBooks(state.books);
-		void this.regenerateReferences();
 	}
 
 	private async regenerateReferences(): Promise<void> {
@@ -227,9 +245,9 @@ export default class LibraryPlugin extends Plugin {
 			do {
 				this.regenerateAgain = false;
 				source = this.books;
-				const personals = this.storage.personals();
 				failed = false;
 				if (!source.length || this.localFolder) break;
+				const personals = this.storage.personals();
 				const hidden = this.storage.deletedBookIds();
 				for (const [index, book] of source.entries()) {
 					if (this.stopped || this.migrating || this.dataMigration || source !== this.books) break;
@@ -237,7 +255,7 @@ export default class LibraryPlugin extends Plugin {
 					try {
 						await this.storage.ensureReference(book);
 						const linked = this.storage.folderReference(personals.get(book.id));
-						if (linked) await this.storage.ensureReference(book, linked);
+						if (linked && source === this.books) await this.storage.ensureReference(book, linked);
 					} catch { failed = true; }
 					if (index % 20 === 0) await new Promise(resolve => window.setTimeout(resolve, 0));
 				}
@@ -277,8 +295,9 @@ export default class LibraryPlugin extends Plugin {
 	refresh(): Promise<void> {
 		if (this.stopped || this.migrating || this.dataMigration || this.changingSource || (!this.localFolder && !this.origin)) return Promise.resolve();
 		const folder = this.localFolder;
-		return this.refreshTask ??= (folder ? this.refreshLocal(folder) : this.refreshCatalog(this.origin)).finally(() => {
-			this.refreshTask = undefined;
+		return this.refreshTask ??= (folder ? this.refreshLocal(folder) : this.refreshCatalog(this.origin)).finally(async () => {
+			try { await this.flushSnapshot(); }
+			finally { this.refreshTask = undefined; this.redraw(); }
 		});
 	}
 
@@ -323,8 +342,32 @@ export default class LibraryPlugin extends Plugin {
 			this.lastRefresh = new Date();
 		} finally {
 			this.changingSource = false;
+			await this.flushSnapshot();
 			this.redraw();
 		}
+	}
+
+	private async readRemoteCatalog(origin: string, provider: RemoteLibraryProvider) {
+		const version = await provider.checkVersion();
+		return version && !this.localFolder && this.hasCatalog(origin, version)
+			? { version, books: this.books }
+			: provider.readCatalog();
+	}
+
+	private async publishRemoteCatalog(origin: string, state: { version: string; books: Book[] }, provider: RemoteLibraryProvider) {
+		const previous = this.catalogIdentity;
+		if (previous?.origin === origin && previous.version !== state.version) {
+			const versions = this.supersededVersions.get(origin) ?? new Set<string>();
+			versions.add(previous.version);
+			this.supersededVersions.set(origin, versions);
+		}
+		this.supersededVersions.get(origin)?.delete(state.version);
+		const changed = !this.hasCatalog(origin, state.version);
+		this.applyCatalog(origin, state);
+		this.connected = true;
+		this.lastRefresh = new Date();
+		await this.reconcileReferences(state.books, (id, url) => provider.ownsReference(id, url));
+		if (changed) void this.regenerateReferences();
 	}
 
 	private async refreshCatalog(origin: string): Promise<void> {
@@ -333,16 +376,9 @@ export default class LibraryPlugin extends Plugin {
 		this.redraw();
 		try {
 			const provider = new RemoteLibraryProvider(origin);
-			const version = await provider.checkVersion();
+			const state = await this.readRemoteCatalog(origin, provider);
 			if (this.stopped || this.origin !== origin) return;
-			const state = version && this.hasCatalog(origin, version)
-				? { version, books: this.books }
-				: await provider.readCatalog();
-			if (this.stopped || this.origin !== origin) return;
-			this.applyCatalog(origin, state);
-			this.connected = true;
-			this.lastRefresh = new Date();
-			await this.reconcileReferences(state.books, (id, url) => url === origin + "/api/v1/books/" + id + "/file");
+			await this.publishRemoteCatalog(origin, state, provider);
 			if (this.snapshotSaved || this.migrating || this.dataMigration) return;
 			try {
 				await this.storage.saveSnapshot({ schema: 1, origin, ...state });
@@ -367,19 +403,13 @@ export default class LibraryPlugin extends Plugin {
 		try {
 			await this.refreshTask;
 			const provider = new RemoteLibraryProvider(origin);
-			const version = await provider.checkVersion();
-			const state = version && !this.localFolder && this.hasCatalog(origin, version)
-				? { version, books: this.books }
-				: await provider.readCatalog();
+			const state = await this.readRemoteCatalog(origin, provider);
 			if (this.stopped) return;
 			await this.saveSettings(origin);
 			if (Platform.isDesktopApp) this.app.saveLocalStorage(LOCAL_FOLDER_KEY, "");
 			this.localFolder = "";
-			this.applyCatalog(origin, state);
-			this.connected = true;
-			this.lastRefresh = new Date();
 			this.error = "";
-			await this.reconcileReferences(state.books, (id, url) => url === origin + "/api/v1/books/" + id + "/file");
+			await this.publishRemoteCatalog(origin, state, provider);
 			if (!this.snapshotSaved) {
 				try {
 					await this.storage.saveSnapshot({ schema: 1, origin, ...state });
@@ -390,6 +420,7 @@ export default class LibraryPlugin extends Plugin {
 			}
 		} finally {
 			this.changingSource = false;
+			await this.flushSnapshot();
 			this.redraw();
 		}
 	}
@@ -494,12 +525,18 @@ export default class LibraryPlugin extends Plugin {
 	private async openPDF(book: Book, page: number, side = false): Promise<WorkspaceLeaf> {
 		if (this.pdfPlusStatus() === "disabled") throw new Error("Enable PDF++ to open external references.");
 		if (book.availability === "missing") throw new Error("Book not found on the server.");
+		if (book.source === "local" && !Platform.isDesktopApp) throw new Error("Local folders are available on desktop.");
+		book = this.currentAvailableBook(book);
 		const linked = this.storage.folderReference(this.storage.personals().get(book.id));
-		if (book.source === "local") await (await this.localProvider(this.localFolder)).checkPDF(book.readUrl);
+		if (book.source === "local") {
+			await (await this.localProvider(this.localFolder)).checkPDF(book.readUrl);
+			book = this.currentAvailableBook(book);
+		}
 		const available = (book.source === "local" ? Promise.resolve() : new RemoteLibraryProvider(this.origin).checkPDF(book.readUrl)).catch(error => {
 			throw new Error("Could not load the PDF. " + (error instanceof Error ? error.message : "Check your connection to the library server."));
 		});
 		const [file] = await Promise.all([this.storage.ensureReference(book, linked), available]);
+		this.currentAvailableBook(book);
 		const leaf = this.app.workspace.getLeaf(side ? "split" : "tab");
 		if (page > 1) {
 			try {
@@ -519,8 +556,16 @@ export default class LibraryPlugin extends Plugin {
 		await this.app.workspace.getLeaf("tab").openFile(note);
 	}
 
+	private currentAvailableBook(book: Book): Book {
+		const current = this.books.find(candidate => candidate.id === book.id && candidate.source === book.source
+			&& candidate.readUrl === book.readUrl && candidate.availability === "available");
+		if (!current) throw new Error("This book is no longer available in the library.");
+		return current;
+	}
+
 	async copyLink(book: Book): Promise<void> {
-		await this.storage.ensureReference(book);
+		await this.storage.ensureReference(this.currentAvailableBook(book));
+		this.currentAvailableBook(book);
 		await navigator.clipboard.writeText("[[" + this.storage.referencePath(book.id) + "]]");
 		new Notice("Reference copied.");
 	}
