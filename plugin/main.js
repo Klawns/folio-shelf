@@ -711,6 +711,9 @@ async function updateReferences(app, from, to) {
 var import_obsidian3 = require("obsidian");
 var CatalogPendingError = class extends Error {
 };
+var MAX_CATALOG_PAGES = 500;
+var MAX_CATALOG_BOOKS = 5e4;
+var CATALOG_TIMEOUT_MS = 6e4;
 async function requestServer(origin, path) {
   try {
     return await (0, import_obsidian3.requestUrl)({ url: origin + path, throw: false });
@@ -718,8 +721,8 @@ async function requestServer(origin, path) {
     throw new Error(`Could not reach the library server. Open ${origin}/health on this device and check access to the private network and whether the device trusts the HTTPS certificate.`);
   }
 }
-async function checkServer(origin) {
-  const response = await requestServer(origin, "/health");
+async function checkServer(request) {
+  const response = await request("/health");
   if (response.status !== 200 || typeof response.json?.version !== "string") {
     throw new Error("Unexpected server response (HTTP " + response.status + ").");
   }
@@ -729,22 +732,32 @@ async function checkServer(origin) {
   const catalogVersion = response.json.catalogVersion;
   return typeof catalogVersion === "string" && catalogVersion ? catalogVersion : void 0;
 }
-async function fetchCatalog(origin) {
+async function fetchCatalog(origin, request) {
+  let pages = 0;
+  let booksReceived = 0;
   for (let attempt = 0; attempt < 2; attempt++) {
     const books = [];
     const cursors = /* @__PURE__ */ new Set();
     let version;
     let cursor = "";
     do {
-      const response = await requestServer(origin, "/api/v1/books" + (cursor ? "?cursor=" + encodeURIComponent(cursor) : ""));
+      if (pages >= MAX_CATALOG_PAGES) {
+        throw new Error("Catalog synchronization exceeded the limit of 500 page requests.");
+      }
+      pages++;
+      const response = await request("/api/v1/books" + (cursor ? "?cursor=" + encodeURIComponent(cursor) : ""));
       if (response.status === 409) break;
       if (response.status !== 200) throw new Error("Catalog request failed (HTTP " + response.status + ").");
       const data = response.json;
+      if (Array.isArray(data?.books) && data.books.length > MAX_CATALOG_BOOKS - booksReceived) {
+        throw new Error("Catalog synchronization exceeded the limit of 50,000 books.");
+      }
       if (!data || typeof data.version !== "string" || typeof data.nextCursor !== "string" || version !== void 0 && version !== data.version || !validBooks(data.books, origin) || cursors.has(data.nextCursor)) {
         throw new Error("The server returned an incompatible catalog.");
       }
       version = data.version;
-      books.push(...data.books);
+      booksReceived += data.books.length;
+      for (const book of data.books) books.push(book);
       cursor = data.nextCursor;
       cursors.add(cursor);
       if (!cursor && version !== void 0 && validBooks(books, origin)) return { version, books };
@@ -765,12 +778,32 @@ async function checkPDF(url) {
 var RemoteLibraryProvider = class {
   constructor(origin) {
     this.origin = origin;
+    // Refresh and connection checks create one provider per synchronization.
+    __publicField(this, "deadline", performance.now() + CATALOG_TIMEOUT_MS);
+    __publicField(this, "requestCatalog", async (path) => {
+      const remaining = this.deadline - performance.now();
+      const timeoutError = new Error("Catalog synchronization timed out after 60 seconds. Try refreshing the library again.");
+      if (remaining <= 0) throw timeoutError;
+      let timer;
+      try {
+        const response = await Promise.race([
+          requestServer(this.origin, path),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(timeoutError), remaining);
+          })
+        ]);
+        if (performance.now() >= this.deadline) throw timeoutError;
+        return response;
+      } finally {
+        clearTimeout(timer);
+      }
+    });
   }
   checkVersion() {
-    return checkServer(this.origin);
+    return checkServer(this.requestCatalog);
   }
   readCatalog() {
-    return fetchCatalog(this.origin);
+    return fetchCatalog(this.origin, this.requestCatalog);
   }
   checkPDF(url) {
     return checkPDF(url);

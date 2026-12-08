@@ -30,6 +30,74 @@ it("distinguishes a pending catalog from an unreachable server", async () => {
 	);
 });
 
+it("reads a complete paginated catalog and restarts once when the version changes", async () => {
+	const origin = "https://library.example";
+	requestUrl
+		.mockResolvedValueOnce({ status: 200, json: { version: "old", nextCursor: "old:100", books: [] } })
+		.mockResolvedValueOnce({ status: 409 })
+		.mockResolvedValueOnce({ status: 200, json: { version: "new", nextCursor: "new:100", books: [] } })
+		.mockResolvedValueOnce({ status: 200, json: { version: "new", nextCursor: "", books: [] } });
+	await expect(new RemoteLibraryProvider(origin).readCatalog()).resolves.toEqual({ version: "new", books: [] });
+	expect(requestUrl.mock.calls.map(([request]) => request.url)).toEqual([
+		origin + "/api/v1/books",
+		origin + "/api/v1/books?cursor=old%3A100",
+		origin + "/api/v1/books",
+		origin + "/api/v1/books?cursor=new%3A100",
+	]);
+});
+
+it("bounds total catalog page requests across version retries", async () => {
+	let requests = 0;
+	requestUrl.mockImplementation(async () => {
+		requests++;
+		if (requests === 250) return { status: 409 };
+		return { status: 200, json: { version: "catalog", nextCursor: String(requests), books: [] } };
+	});
+	await expect(new RemoteLibraryProvider("https://library.example").readCatalog()).rejects.toThrow("500 page requests");
+	expect(requestUrl).toHaveBeenCalledTimes(500);
+});
+
+it("rejects catalogs over the book limit before processing the page", async () => {
+	requestUrl.mockResolvedValue({ status: 200, json: {
+		version: "catalog", nextCursor: "", books: new Array(50_001).fill(null),
+	} });
+	await expect(new RemoteLibraryProvider("https://library.example").readCatalog()).rejects.toThrow("50,000 books");
+});
+
+it("releases a stalled refresh after its shared deadline and keeps the previous catalog", async () => {
+	vi.useFakeTimers();
+	const origin = "https://library.example";
+	const library = new LibraryPlugin({} as never, {} as never);
+	const saveSnapshot = vi.fn();
+	Object.assign(library, {
+		origin,
+		app: { workspace: { getLeavesOfType: () => [] } },
+		storage: {
+			snapshot: async () => ({ origin, version: "previous", books: [] }),
+			personals: () => new Map(),
+			saveSnapshot,
+		},
+	});
+	await (library as unknown as { loadSnapshot(): Promise<void> }).loadSnapshot();
+	const previousBooks = library.books;
+	requestUrl.mockImplementationOnce(() => new Promise(resolve => {
+		setTimeout(() => resolve({ status: 200, json: { version: "1", catalogReady: true, catalogVersion: "new" } }), 40_000);
+	}));
+	let finishPage!: (value: unknown) => void;
+	requestUrl.mockImplementationOnce(() => new Promise(resolve => { finishPage = resolve; }));
+	const refresh = library.refresh();
+	await vi.advanceTimersByTimeAsync(60_000);
+	expect(library.busy).toBe(false);
+	await refresh;
+
+	expect(library.error).toContain("timed out after 60 seconds");
+	expect(library.books).toBe(previousBooks);
+	expect(saveSnapshot).not.toHaveBeenCalled();
+	finishPage({ status: 200, json: { version: "new", nextCursor: "next", books: [] } });
+	await vi.advanceTimersByTimeAsync(0);
+	expect(requestUrl).toHaveBeenCalledTimes(2);
+});
+
 it("skips the catalog download and snapshot write when the server version matches", async () => {
 	const origin = "https://library.example";
 	const library = new LibraryPlugin({} as never, {} as never);

@@ -16,6 +16,8 @@ import (
 	"time"
 )
 
+const pdfWriteTimeout = 5 * time.Minute
+
 type service struct {
 	catalog   atomic.Pointer[index]
 	root      string
@@ -186,6 +188,11 @@ func (s *service) serveFile(w http.ResponseWriter, r *http.Request, entry record
 	n, _ := file.ReadAt(signature[:], 0)
 	if !bytes.Contains(signature[:n], []byte("%PDF-")) {
 		http.Error(w, "Invalid PDF", http.StatusUnsupportedMediaType)
+		return
+	}
+	// Bound the response while this request holds a reader slot.
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(pdfWriteTimeout)); err != nil {
+		http.Error(w, "Could not set PDF response deadline", http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "application/pdf")

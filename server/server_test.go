@@ -3,12 +3,14 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 const testOrigin = "https://books.example.test"
@@ -90,6 +92,48 @@ func TestScanPreservesIdentity(t *testing.T) {
 	}
 }
 
+type pdfResponseRecorder struct {
+	*httptest.ResponseRecorder
+	deadline time.Time
+	writeErr error
+}
+
+func (w *pdfResponseRecorder) SetWriteDeadline(deadline time.Time) error {
+	w.deadline = deadline
+	return nil
+}
+
+func (w *pdfResponseRecorder) Write(data []byte) (int, error) {
+	if w.writeErr != nil {
+		return 0, w.writeErr
+	}
+	return w.ResponseRecorder.Write(data)
+}
+
+func TestPDFWriteFailureReleasesReaderSlot(t *testing.T) {
+	s := testLibrary(t)
+	s.reads = make(chan struct{}, 1)
+	put(t, s.root, "book.pdf", "%PDF-1.7 sample content")
+	catalog := scanTestLibrary(t, s, index{})
+	handler := s.routes("")
+	target := catalog.Books[0].ReadURL
+
+	for _, writeErr := range []error{os.ErrDeadlineExceeded, io.ErrClosedPipe} {
+		started := time.Now()
+		failed := &pdfResponseRecorder{ResponseRecorder: httptest.NewRecorder(), writeErr: writeErr}
+		handler.ServeHTTP(failed, httptest.NewRequest(http.MethodGet, target, nil))
+		if failed.deadline.Before(started.Add(pdfWriteTimeout)) ||
+			failed.deadline.After(time.Now().Add(pdfWriteTimeout)) || failed.Code != http.StatusOK || len(s.reads) != 0 {
+			t.Fatalf("write error %v: deadline %v, status %d, occupied slots %d", writeErr, failed.deadline, failed.Code, len(s.reads))
+		}
+		success := &pdfResponseRecorder{ResponseRecorder: httptest.NewRecorder()}
+		handler.ServeHTTP(success, httptest.NewRequest(http.MethodHead, target, nil))
+		if success.Code != http.StatusOK || success.Body.Len() != 0 || success.Header().Get("Content-Length") != "23" {
+			t.Fatalf("unexpected HEAD response: %d %v %s", success.Code, success.Header(), success.Body)
+		}
+	}
+}
+
 func TestRangeAndUnavailableDisk(t *testing.T) {
 	s := testLibrary(t)
 	put(t, s.root, "book.pdf", "%PDF-1.7 sample content")
@@ -99,7 +143,7 @@ func TestRangeAndUnavailableDisk(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, target, nil)
 	request.Header.Set("Range", "bytes=0-7")
 	request.Header.Set("Origin", "app://obsidian.md")
-	result := httptest.NewRecorder()
+	result := &pdfResponseRecorder{ResponseRecorder: httptest.NewRecorder()}
 	handler.ServeHTTP(result, request)
 	if result.Code != 206 || result.Body.String() != "%PDF-1.7" ||
 		result.Header().Get("Content-Range") != "bytes 0-7/23" ||
@@ -110,7 +154,7 @@ func TestRangeAndUnavailableDisk(t *testing.T) {
 	if err := os.Remove(filepath.Join(s.root, s.marker)); err != nil {
 		t.Fatal(err)
 	}
-	result = httptest.NewRecorder()
+	result = &pdfResponseRecorder{ResponseRecorder: httptest.NewRecorder()}
 	handler.ServeHTTP(result, request)
 	if result.Code != 503 || s.catalog.Load().Version != current.Version {
 		t.Fatalf("missing disk should preserve catalog and prevent reads: %d", result.Code)
@@ -181,7 +225,7 @@ func TestInvalidPDFReturnsUnsupportedMediaType(t *testing.T) {
 	s := testLibrary(t)
 	put(t, s.root, "broken.pdf", "not a PDF")
 	current := scanTestLibrary(t, s, index{})
-	response := httptest.NewRecorder()
+	response := &pdfResponseRecorder{ResponseRecorder: httptest.NewRecorder()}
 	s.routes("").ServeHTTP(response, httptest.NewRequest("HEAD", current.Books[0].ReadURL, nil))
 	if response.Code != http.StatusUnsupportedMediaType {
 		t.Fatalf("expected invalid PDF to be rejected, got %d", response.Code)
