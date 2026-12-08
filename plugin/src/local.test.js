@@ -1,5 +1,5 @@
 import { pathToFileURL } from "node:url";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -32,10 +32,11 @@ it.each(sources)("indexes and opens external PDFs from a %s path and keeps the s
 		const plugin = new LibraryPlugin();
 		Object.assign(plugin, {
 			app: {
+				loadLocalStorage: vi.fn(),
 				saveLocalStorage: vi.fn(),
 				workspace: { getLeavesOfType: () => [], getLeaf: () => ({ openFile }) },
 			},
-			storage: { personals: () => new Map(), folderReference: () => undefined, ensureReference, reconcileReferences },
+			storage: { personals: () => new Map(), folderReference: () => undefined, ensureReference, reconcileReferences, retargetLocalReferences: vi.fn() },
 		});
 		const sourcePath = source === "UNC" ? folder.replace(/^([a-z]):\\/i, "\\\\localhost\\$1$\\") : folder;
 		await plugin.useLocalFolder(sourcePath);
@@ -95,3 +96,52 @@ it.runIf(process.platform === "win32").each(["localhost", "fixture-host"])(
 		expect(await provider.ownsReference(folder, "another-id", url)).toBe(false);
 	},
 );
+
+it("keeps a PDF identity through rename, moving folders, and restart without merging copies", async () => {
+	const folder = await mkdtemp(join(tmpdir(), "folio-identity-"));
+	const state = new Map();
+	const makePlugin = () => {
+		const plugin = new LibraryPlugin();
+		Object.assign(plugin, {
+			app: {
+				loadLocalStorage: key => state.get(key),
+				saveLocalStorage: (key, value) => state.set(key, structuredClone(value)),
+				workspace: { getLeavesOfType: () => [] },
+			},
+			storage: { reconcileReferences: vi.fn(), retargetLocalReferences: vi.fn() },
+		});
+		return plugin;
+	};
+	try {
+		const original = join(folder, "Original.pdf");
+		const renamed = join(folder, "Renamed.pdf");
+		await writeFile(original, "%PDF-original");
+		let plugin = makePlugin();
+		await plugin.useLocalFolder(folder);
+		const [book] = plugin.books;
+		await rename(original, renamed);
+		await plugin.refresh();
+		expect(plugin.books[0]).toMatchObject({ id: book.id, title: "Renamed" });
+		const renamedUrl = plugin.books[0].readUrl;
+		const subfolder = join(folder, "Moved");
+		await mkdir(subfolder);
+		await rename(renamed, join(subfolder, "Renamed.pdf"));
+		await writeFile(original, "%PDF-original");
+		plugin = makePlugin();
+		await plugin.useLocalFolder(folder);
+		expect(plugin.books.find(item => item.category === "Moved")?.id).toBe(book.id);
+		const copy = plugin.books.find(item => item.title === "Original");
+		expect(copy.id).not.toBe(book.id);
+		const [, previousURLs] = plugin.storage.retargetLocalReferences.mock.lastCall;
+		expect(previousURLs(book.id)).toEqual([book.readUrl, renamedUrl]);
+		await rm(original);
+		await plugin.refresh();
+		await writeFile(original, "%PDF-unrelated");
+		await plugin.refresh();
+		const replacement = plugin.books.find(item => item.title === "Original");
+		expect(replacement.id).not.toBe(copy.id);
+		expect(replacement.id).not.toBe(book.id);
+	} finally {
+		await rm(folder, { recursive: true, force: true });
+	}
+});

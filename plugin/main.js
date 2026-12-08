@@ -21,131 +21,7 @@ var __copyProps = (to, from, except, desc) => {
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "symbol" ? key + "" : key, value);
 
-// local-typescript:C:\Users\Klaus\AppData\Local\Temp\folio-implementation-e04c7361\plugin\src\local.ts
-var local_exports = {};
-__export(local_exports, {
-  LocalLibraryProvider: () => LocalLibraryProvider
-});
-async function localBookId(deviceId, fileUrl) {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(deviceId + "\n" + fileUrl));
-  const hex = Array.from(new Uint8Array(digest).slice(0, 16), (byte) => byte.toString(16).padStart(2, "0")).join("");
-  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
-}
-async function scanLocalFolder(input, deviceId) {
-  if (!import_obsidian5.Platform.isDesktopApp) throw new Error("Local folders are available on desktop.");
-  const fs = require("node:fs/promises");
-  const path = require("node:path");
-  const { pathToFileURL } = require("node:url");
-  const requested = input.trim();
-  if (!path.isAbsolute(requested)) throw new Error("Enter the full path to your PDF folder.");
-  const books = [];
-  let folder;
-  try {
-    folder = await fs.realpath(requested);
-    const before = await fs.stat(folder);
-    const pending = [{ directory: folder, categories: [] }];
-    while (pending.length) {
-      const { directory, categories } = pending.pop();
-      const entries2 = await fs.readdir(directory, { withFileTypes: true });
-      for (const entry of entries2) {
-        const absolute = path.join(directory, entry.name);
-        if (entry.isDirectory()) {
-          pending.push({ directory: absolute, categories: [...categories, entry.name] });
-        } else if (entry.isFile() && /\.pdf$/i.test(entry.name)) {
-          const info = await fs.stat(absolute);
-          if (info.size <= 300 && /^(?:https?:\/\/|file:\/\/\/)/.test(await fs.readFile(absolute, "utf8"))) continue;
-          const fileUrl = pathToFileURL(absolute).href;
-          const readUrl = absolute.startsWith("\\\\") ? "file://///" + absolute.slice(2).split("\\").map(encodeURIComponent).join("/") : fileUrl;
-          const id = await localBookId(deviceId, fileUrl);
-          books.push({
-            source: "local",
-            id,
-            title: entry.name.slice(0, -4),
-            category: categories.join(" / ") || "Uncategorized",
-            sizeBytes: info.size,
-            format: "pdf",
-            readUrl,
-            availability: "available",
-            etag: info.size + "-" + info.mtime.getTime(),
-            lastModified: info.mtime.toISOString()
-          });
-        }
-      }
-    }
-    const after = await fs.stat(requested);
-    if (before.dev !== after.dev || before.ino !== after.ino) throw new Error("The PDF folder changed during the scan.");
-  } catch {
-    throw new Error("Could not scan this folder. Check that the folder and its PDFs are accessible.");
-  }
-  books.sort((a, b) => a.readUrl.localeCompare(b.readUrl));
-  return { folder, books };
-}
-function localPDFPath(url) {
-  const { fileURLToPath } = require("node:url");
-  if (!url.startsWith("file://///")) return fileURLToPath(url);
-  const parts = url.slice(10).split("/").map(decodeURIComponent);
-  if (parts.length < 3 || parts.some((part) => !part || /[\\/\x00]/.test(part) || part === "." || part === "..")) {
-    throw new Error("Invalid UNC file URL.");
-  }
-  return "\\\\" + parts.join("\\");
-}
-async function checkLocalPDF(url) {
-  if (!import_obsidian5.Platform.isDesktopApp) throw new Error("Local folders are available on desktop.");
-  const { stat } = require("node:fs/promises");
-  try {
-    const path = localPDFPath(url);
-    if ((await stat(path)).isFile()) return;
-  } catch {
-  }
-  throw new Error("Could not find this PDF. Check the folder and refresh the library.");
-}
-var import_obsidian5, LocalLibraryProvider;
-var init_local = __esm({
-  "local-typescript:C:\\Users\\Klaus\\AppData\\Local\\Temp\\folio-implementation-e04c7361\\plugin\\src\\local.ts"() {
-    import_obsidian5 = require("obsidian");
-    LocalLibraryProvider = class {
-      constructor(folder, deviceId) {
-        this.folder = folder;
-        this.deviceId = deviceId;
-      }
-      async readCatalog() {
-        return scanLocalFolder(this.folder, this.deviceId);
-      }
-      async ownsReference(folder, id, url) {
-        if (!url.startsWith("file:///") || !/\.pdf$/i.test(url)) return false;
-        const path = require("node:path");
-        const { pathToFileURL } = require("node:url");
-        let absolute;
-        try {
-          absolute = localPDFPath(url);
-        } catch {
-          return false;
-        }
-        const relative = path.relative(folder, absolute);
-        return Boolean(relative) && relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative) && id === await localBookId(this.deviceId, pathToFileURL(absolute).href);
-      }
-      async checkPDF(url) {
-        await checkLocalPDF(url);
-      }
-    };
-  }
-});
-
-// local-typescript:C:\Users\Klaus\AppData\Local\Temp\folio-implementation-e04c7361\plugin\src\main.ts
-var main_exports = {};
-__export(main_exports, {
-  default: () => LibraryPlugin
-});
-module.exports = __toCommonJS(main_exports);
-var import_obsidian6 = require("obsidian");
-
-// local-typescript:C:\Users\Klaus\AppData\Local\Temp\folio-implementation-e04c7361\plugin\src\migration.ts
-var import_obsidian2 = require("obsidian");
-
 // local-typescript:C:\Users\Klaus\AppData\Local\Temp\folio-implementation-e04c7361\plugin\src\model.ts
-var ROOT = "Library";
-var LEGACY_ROOT = "Biblioteca";
-var idPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 function endpoint(value) {
   const url = new URL(value.trim());
   if (url.protocol !== "https:" || url.username || url.password || url.pathname !== "/" || url.href !== url.origin + "/") {
@@ -200,9 +76,178 @@ function bookFileName(title) {
   const name = cleanTitle.replace(/[<>:"/\\|?*#[\]]/g, " ").trim().slice(0, 90).replace(/^[. ]+|[. ]+$/g, "");
   return !name || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name) ? "Book " + slug(title) : name;
 }
+var ROOT, LEGACY_ROOT, idPattern;
+var init_model = __esm({
+  "local-typescript:C:\\Users\\Klaus\\AppData\\Local\\Temp\\folio-implementation-e04c7361\\plugin\\src\\model.ts"() {
+    ROOT = "Library";
+    LEGACY_ROOT = "Biblioteca";
+    idPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+  }
+});
+
+// local-typescript:C:\Users\Klaus\AppData\Local\Temp\folio-implementation-e04c7361\plugin\src\local.ts
+var local_exports = {};
+__export(local_exports, {
+  LocalLibraryProvider: () => LocalLibraryProvider
+});
+async function localBookId(deviceId, fileUrl) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(deviceId + "\n" + fileUrl));
+  const hex = Array.from(new Uint8Array(digest).slice(0, 16), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
+}
+function readIdentities(value) {
+  if (!Array.isArray(value)) return [];
+  return value.filter((entry) => !!entry && typeof entry.id === "string" && idPattern.test(entry.id) && typeof entry.fileKey === "string" && typeof entry.url === "string" && Array.isArray(entry.previousUrls) && entry.previousUrls.every((url) => typeof url === "string"));
+}
+async function identifyPDFs(pdfs, history, deviceId) {
+  const records = new Map(history.map((record) => [record.id, record]));
+  const byPath = new Map(history.map((record) => [JSON.stringify([record.url, record.fileKey]), record]));
+  const byFile = /* @__PURE__ */ new Map();
+  const discoveredCounts = /* @__PURE__ */ new Map();
+  for (const record of history) {
+    const matches = byFile.get(record.fileKey) ?? [];
+    matches.push(record);
+    byFile.set(record.fileKey, matches);
+  }
+  for (const { fileKey } of pdfs) discoveredCounts.set(fileKey, (discoveredCounts.get(fileKey) ?? 0) + 1);
+  const books = [];
+  for (const { fileKey, fileUrl, book } of pdfs) {
+    const matches = byFile.get(fileKey);
+    const moved = fileKey && discoveredCounts.get(fileKey) === 1 && matches?.length === 1 ? matches[0] : void 0;
+    const previous = byPath.get(JSON.stringify([book.readUrl, fileKey])) ?? moved;
+    let id = previous?.id ?? await localBookId(deviceId, fileUrl);
+    if (!previous && records.has(id)) id = await localBookId(deviceId, fileUrl + "\n" + fileKey);
+    const previousUrls = previous && previous.url !== book.readUrl ? [.../* @__PURE__ */ new Set([...previous.previousUrls, previous.url])] : previous?.previousUrls ?? [];
+    records.set(id, { id, fileKey, url: book.readUrl, previousUrls });
+    books.push({ ...book, id });
+  }
+  return { books, records };
+}
+async function scanLocalFolder(input) {
+  if (!import_obsidian5.Platform.isDesktopApp) throw new Error("Local folders are available on desktop.");
+  const fs = require("node:fs/promises");
+  const path = require("node:path");
+  const { pathToFileURL } = require("node:url");
+  const requested = input.trim();
+  if (!path.isAbsolute(requested)) throw new Error("Enter the full path to your PDF folder.");
+  const pdfs = [];
+  let folder;
+  try {
+    folder = await fs.realpath(requested);
+    const before = await fs.stat(folder, { bigint: true });
+    const pending = [{ directory: folder, categories: [] }];
+    while (pending.length) {
+      const { directory, categories } = pending.pop();
+      const entries2 = await fs.readdir(directory, { withFileTypes: true });
+      for (const entry of entries2) {
+        const absolute = path.join(directory, entry.name);
+        if (entry.isDirectory()) {
+          pending.push({ directory: absolute, categories: [...categories, entry.name] });
+        } else if (entry.isFile() && /\.pdf$/i.test(entry.name)) {
+          const info = await fs.stat(absolute, { bigint: true });
+          if (!info.isFile()) throw new Error("A PDF changed during the scan.");
+          if (info.size <= 300n && /^(?:https?:\/\/|file:\/\/\/)/.test(await fs.readFile(absolute, "utf8"))) continue;
+          const fileUrl = pathToFileURL(absolute).href;
+          const readUrl = absolute.startsWith("\\\\") ? "file://///" + absolute.slice(2).split("\\").map(encodeURIComponent).join("/") : fileUrl;
+          const fileKey = info.ino && info.birthtimeNs ? [info.dev, info.ino, info.birthtimeNs].join(":") : "";
+          pdfs.push({ fileKey, fileUrl, book: {
+            source: "local",
+            title: entry.name.slice(0, -4),
+            category: categories.join(" / ") || "Uncategorized",
+            sizeBytes: Number(info.size),
+            format: "pdf",
+            readUrl,
+            availability: "available",
+            etag: info.size + "-" + info.mtime.getTime(),
+            lastModified: info.mtime.toISOString()
+          } });
+        }
+      }
+    }
+    const after = await fs.stat(requested, { bigint: true });
+    if (before.dev !== after.dev || before.ino !== after.ino) throw new Error("The PDF folder changed during the scan.");
+  } catch {
+    throw new Error("Could not scan this folder. Check that the folder and its PDFs are accessible.");
+  }
+  pdfs.sort((a, b) => a.book.readUrl.localeCompare(b.book.readUrl));
+  return { folder, pdfs };
+}
+function localPDFPath(url) {
+  const { fileURLToPath } = require("node:url");
+  if (!url.startsWith("file://///")) return fileURLToPath(url);
+  const parts = url.slice(10).split("/").map(decodeURIComponent);
+  if (parts.length < 3 || parts.some((part) => !part || /[\\/\x00]/.test(part) || part === "." || part === "..")) {
+    throw new Error("Invalid UNC file URL.");
+  }
+  return "\\\\" + parts.join("\\");
+}
+async function checkLocalPDF(url) {
+  if (!import_obsidian5.Platform.isDesktopApp) throw new Error("Local folders are available on desktop.");
+  const { stat } = require("node:fs/promises");
+  try {
+    const path = localPDFPath(url);
+    if ((await stat(path, { bigint: true })).isFile()) return;
+  } catch {
+  }
+  throw new Error("Could not find this PDF. Check the folder and refresh the library.");
+}
+var import_obsidian5, LocalLibraryProvider;
+var init_local = __esm({
+  "local-typescript:C:\\Users\\Klaus\\AppData\\Local\\Temp\\folio-implementation-e04c7361\\plugin\\src\\local.ts"() {
+    import_obsidian5 = require("obsidian");
+    init_model();
+    LocalLibraryProvider = class {
+      constructor(folder, deviceId, loadIdentities) {
+        this.folder = folder;
+        this.deviceId = deviceId;
+        this.loadIdentities = loadIdentities;
+        __publicField(this, "records", /* @__PURE__ */ new Map());
+      }
+      async readCatalog() {
+        const { folder, pdfs } = await scanLocalFolder(this.folder);
+        const history = readIdentities(this.loadIdentities?.(folder));
+        const { books, records } = await identifyPDFs(pdfs, history, this.deviceId);
+        this.records = records;
+        return { folder, books, identities: [...records.values()] };
+      }
+      previousURLs(id) {
+        return this.records.get(id)?.previousUrls ?? [];
+      }
+      async ownsReference(folder, id, url) {
+        if (!url.startsWith("file:///") || !/\.pdf$/i.test(url)) return false;
+        const path = require("node:path");
+        const { pathToFileURL } = require("node:url");
+        let absolute;
+        try {
+          absolute = localPDFPath(url);
+        } catch {
+          return false;
+        }
+        const relative = path.relative(folder, absolute);
+        return Boolean(relative) && relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative) && (id === await localBookId(this.deviceId, pathToFileURL(absolute).href) || this.records.get(id)?.url === url || this.previousURLs(id).includes(url));
+      }
+      async checkPDF(url) {
+        await checkLocalPDF(url);
+      }
+    };
+  }
+});
+
+// local-typescript:C:\Users\Klaus\AppData\Local\Temp\folio-implementation-e04c7361\plugin\src\main.ts
+var main_exports = {};
+__export(main_exports, {
+  default: () => LibraryPlugin
+});
+module.exports = __toCommonJS(main_exports);
+var import_obsidian6 = require("obsidian");
+
+// local-typescript:C:\Users\Klaus\AppData\Local\Temp\folio-implementation-e04c7361\plugin\src\migration.ts
+var import_obsidian2 = require("obsidian");
+init_model();
 
 // local-typescript:C:\Users\Klaus\AppData\Local\Temp\folio-implementation-e04c7361\plugin\src\storage.ts
 var import_obsidian = require("obsidian");
+init_model();
 var LibraryStorage = class {
   constructor(app, root, legacyLayout) {
     this.app = app;
@@ -418,26 +463,50 @@ var LibraryStorage = class {
   ensureReference(book, path = this.referencePath(book.id)) {
     return this.write(() => this.ensureReferenceInternal(book, path));
   }
+  retargetLocalReferences(books, previousURLs) {
+    return this.write(async () => {
+      const personals = this.personals();
+      let failed = false;
+      for (const book of books) {
+        const previous = previousURLs(book.id);
+        if (book.source !== "local" || !previous.length || !this.canReference(book)) continue;
+        const paths = [this.referencePath(book.id), this.folderReference(personals.get(book.id))];
+        for (const path of paths) {
+          if (!path) continue;
+          try {
+            await this.pendingRefs.get(path);
+            const file = this.app.vault.getAbstractFileByPath(path);
+            if (!(file instanceof import_obsidian.TFile) || file.stat.size > 300) continue;
+            await this.ensureReferenceInternal(book, path, previous, file);
+          } catch {
+            failed = true;
+          }
+        }
+      }
+      if (failed) throw new Error("Could not update some moved PDF references.");
+    });
+  }
   canReference(book) {
     return !this.isHidden(book.id) && book.availability !== "missing";
   }
-  ensureReferenceInternal(book, path = this.referencePath(book.id)) {
+  ensureReferenceInternal(book, path = this.referencePath(book.id), previous = [], existing) {
     if (!this.canReference(book)) {
       return Promise.reject(new Error("This book is no longer available in the library."));
     }
     const pending = this.pendingRefs.get(path);
     if (pending) return pending;
-    const task = this.writeReference(book, path).finally(() => this.pendingRefs.delete(path));
+    const task = this.writeReference(book, path, previous, existing).finally(() => this.pendingRefs.delete(path));
     this.pendingRefs.set(path, task);
     return task;
   }
-  async writeReference(book, path) {
+  async writeReference(book, path, previous, existing) {
     const contents = new TextEncoder().encode(book.readUrl);
     if (book.source === "local" && (!book.readUrl.startsWith("file:///") || contents.length > 300)) {
       throw new Error("PDF++ cannot open this file path. Use a shorter path on a local or mapped drive.");
     }
     await this.ensureFolder(path.slice(0, path.lastIndexOf("/")));
     let file = this.app.vault.getAbstractFileByPath(path);
+    if (existing && existing !== file) return existing;
     if (!file) {
       try {
         return await this.app.vault.createBinary(path, contents.buffer);
@@ -449,7 +518,14 @@ var LibraryStorage = class {
     if (!(file instanceof import_obsidian.TFile) || file.stat.size > 300) {
       throw new Error("Another file occupies the reference path.");
     }
+    const modified = file.stat.mtime;
     const old = new TextDecoder().decode(await this.app.vault.readBinary(file));
+    if (existing) {
+      if (old !== book.readUrl && previous.includes(old) && this.canReference(book) && file.stat.mtime === modified && this.app.vault.getAbstractFileByPath(path) === file) {
+        await this.app.vault.modifyBinary(file, contents.buffer);
+      }
+      return file;
+    }
     if (old !== book.readUrl) {
       let oldOrigin;
       try {
@@ -720,8 +796,12 @@ async function updateReferences(app, from, to) {
   }
 }
 
+// local-typescript:C:\Users\Klaus\AppData\Local\Temp\folio-implementation-e04c7361\plugin\src\main.ts
+init_model();
+
 // local-typescript:C:\Users\Klaus\AppData\Local\Temp\folio-implementation-e04c7361\plugin\src\remote.ts
 var import_obsidian3 = require("obsidian");
+init_model();
 var CatalogPendingError = class extends Error {
 };
 var MAX_CATALOG_PAGES = 500;
@@ -828,6 +908,7 @@ var RemoteLibraryProvider = class {
 
 // local-typescript:C:\Users\Klaus\AppData\Local\Temp\folio-implementation-e04c7361\plugin\src\view.ts
 var import_obsidian4 = require("obsidian");
+init_model();
 var VIEW = "folio-shelf";
 var DETAILS_VIEW = "folio-shelf-details";
 var BookDetailsView = class extends import_obsidian4.ItemView {
@@ -2266,7 +2347,25 @@ var LibraryPlugin = class extends import_obsidian6.Plugin {
   async localProvider(folder) {
     if (!import_obsidian6.Platform.isDesktopApp) throw new Error("Local folders are available on desktop.");
     const { LocalLibraryProvider: LocalLibraryProvider2 } = await Promise.resolve().then(() => (init_local(), local_exports));
-    return new LocalLibraryProvider2(folder, this.deviceId);
+    return new LocalLibraryProvider2(folder, this.deviceId, (canonical) => this.app.loadLocalStorage(this.localIdentitiesKey(canonical)));
+  }
+  localIdentitiesKey(folder) {
+    return "obsidian-library-local-identities:" + folder;
+  }
+  async publishLocalCatalog(provider, state) {
+    const key = this.localIdentitiesKey(state.folder);
+    if (JSON.stringify(this.app.loadLocalStorage(key)) !== JSON.stringify(state.identities)) {
+      this.app.saveLocalStorage(key, state.identities);
+    }
+    this.setBooks(state.books);
+    await this.reconcileReferences(state.books, (id, url) => provider.ownsReference(state.folder, id, url));
+    try {
+      await this.storage.retargetLocalReferences(state.books, (id) => provider.previousURLs(id));
+    } catch {
+      this.error = "Could not update some moved PDF references. Refresh the library to retry.";
+    }
+    this.connected = true;
+    this.lastRefresh = /* @__PURE__ */ new Date();
   }
   refreshOpenLibrary(local) {
     if (Boolean(this.localFolder) !== local) return;
@@ -2303,10 +2402,7 @@ var LibraryPlugin = class extends import_obsidian6.Plugin {
       const provider = await this.localProvider(folder);
       const state = await provider.readCatalog();
       if (this.stopped) return;
-      this.setBooks(state.books);
-      await this.reconcileReferences(state.books, (id, url) => provider.ownsReference(state.folder, id, url));
-      this.connected = true;
-      this.lastRefresh = /* @__PURE__ */ new Date();
+      await this.publishLocalCatalog(provider, state);
     } catch (error) {
       this.connected = false;
       this.error = error instanceof Error ? error.message : "Could not scan the PDF folder.";
@@ -2328,11 +2424,8 @@ var LibraryPlugin = class extends import_obsidian6.Plugin {
       this.localFolder = state.folder;
       this.catalogIdentity = void 0;
       this.snapshotSaved = false;
-      this.setBooks(state.books);
       this.error = "";
-      await this.reconcileReferences(state.books, (id, url) => provider.ownsReference(state.folder, id, url));
-      this.connected = true;
-      this.lastRefresh = /* @__PURE__ */ new Date();
+      await this.publishLocalCatalog(provider, state);
     } finally {
       this.changingSource = false;
       await this.flushSnapshot();
