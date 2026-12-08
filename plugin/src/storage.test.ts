@@ -73,6 +73,7 @@ function testVault() {
 			getFileCache: (file: TFile) => ({ frontmatter: frontmatter.get(file) }),
 		},
 		fileManager: {
+			trashFile: async (file: TFile) => { files.delete(file.path); },
 			generateMarkdownLink: (file: TFile) => "[[" + file.path + "|Book record]]",
 			processFrontMatter: async (file: TFile, modify: (data: Record<string, unknown>) => void) => {
 				const data = frontmatter.get(file) ?? {};
@@ -100,13 +101,40 @@ const book: Book = {
 	availability: "available", sizeBytes: 1234, etag: '"tag"', lastModified: "2026-11-24T00:00:00Z",
 };
 
-it("persists library deletion across storage instances and allows retry", async () => {
+it.each(["remote", "local"])("persists %s library deletion and allows retry and restoration", async source => {
+	const bookToDelete: Book = source === "local" ? { ...book, source: "local", readUrl: "file:///Books/Book.pdf" } : book;
 	const { storage, app, create, files } = testVault();
 	const note = create("Study/Notes/Chapter.md", "Personal notes");
-	await Promise.all([storage.deleteFromLibrary(book), storage.deleteFromLibrary(book)]);
+	const linked = create("Study/Files/Book.pdf", bookToDelete.readUrl);
+	const reference = await storage.ensureReference(bookToDelete);
+	await Promise.all([storage.deleteFromLibrary(bookToDelete), storage.deleteFromLibrary(bookToDelete)]);
 	expect(new LibraryStorage(app).deletedBookIds()).toEqual(new Set([book.id]));
 	expect(files.has("Library/_state/deleted/" + book.id + ".md")).toBe(true);
 	expect(files.get(note.path)).toBe(note);
+	expect(files.get(linked.path)).toBe(linked);
+	expect(files.has(reference.path)).toBe(false);
+	await expect(storage.ensureReference(bookToDelete)).rejects.toThrow("no longer available");
+	files.delete("Library/_state/deleted/" + book.id + ".md");
+	expect((await storage.ensureReference(bookToDelete)).path).toBe(reference.path);
+});
+
+it("reconciles missing and synced hidden references without touching user files or other sources", async () => {
+	const { storage, create, files } = testVault();
+	const reference = await storage.ensureReference(book);
+	const otherId = "22345678-1234-1234-1234-123456789abc";
+	const other = create(referencePath(otherId), "https://other.test/api/v1/books/" + otherId + "/file");
+	const userFile = create(referencePath("32345678-1234-1234-1234-123456789abc"), "%PDF-1.7");
+	const owns = (id: string, url: string) => url === "https://books.example.test/api/v1/books/" + id + "/file";
+	await storage.reconcileReferences([book], owns);
+	expect(files.has(reference.path)).toBe(true);
+	await storage.reconcileReferences([{ ...book, availability: "missing" }], owns);
+	expect(files.has(reference.path)).toBe(false);
+	expect(files.has(other.path)).toBe(true);
+	expect(files.has(userFile.path)).toBe(true);
+	await storage.ensureReference(book);
+	create("Library/_state/deleted/" + book.id + ".md", "");
+	await storage.reconcileHiddenReferences([book]);
+	expect(files.has(reference.path)).toBe(false);
 });
 
 it("moves a previously created note and preserves the existing PDF and stable reference", async () => {
@@ -187,10 +215,10 @@ it("applies and reloads a custom data folder in a fresh vault", async () => {
 	expect(plugin.studyRoot).toBe("Library/Notes");
 	const restarted = await start();
 	expect(restarted.storage.root).toBe("04 Diversos/Biblioteca");
-	await restarted.storage.deleteFromLibrary(book);
 	await restarted.storage.ensureReference(book);
+	await restarted.storage.deleteFromLibrary(book);
 	expect(files.has("04 Diversos/Biblioteca/_state/deleted/" + id + ".md")).toBe(true);
-	expect(files.has(referencePath(id, "04 Diversos/Biblioteca"))).toBe(true);
+	expect(files.has(referencePath(id, "04 Diversos/Biblioteca"))).toBe(false);
 	expect(files.has("Library/_state")).toBe(false);
 });
 
@@ -252,7 +280,9 @@ it("migrates legacy data and resumes when Obsidian closes during a rename", asyn
 	const progress = { id, bookId: id, deviceId: id, page: 42, completed: false, updatedAt: "2026-11-24", parents: [] };
 	await plugin.storage.saveProgress(progress);
 	frontmatter.set(files.get("Biblioteca/_state/progresso/" + id + "/" + id + ".md") as TFile, progress);
-	const ref = await plugin.storage.ensureReference(book);
+	// A vault created by an older version can contain both a marker and its reference.
+	await plugin.storage.ensureFolder("Biblioteca/_refs");
+	const ref = create(referencePath(id, "Biblioteca"), book.readUrl);
 	const oldPath = ref.path;
 	const record = create("Biblioteca/Notas/Record.md", "---\nbookId: " + id + "\nrefPath: " + oldPath + "\n---\n");
 	frontmatter.set(record, { bookId: id, refPath: oldPath });

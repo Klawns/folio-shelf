@@ -9,6 +9,8 @@ interface Entry {
 }
 
 interface FileInfo {
+	dev: number;
+	ino: number;
 	size: number;
 	mtime: Date;
 	isFile(): boolean;
@@ -23,11 +25,19 @@ declare function require(name: "node:fs/promises"): {
 declare function require(name: "node:path"): {
 	isAbsolute(path: string): boolean;
 	join(...parts: string[]): string;
+	relative(from: string, to: string): string;
+	sep: string;
 };
 declare function require(name: "node:url"): {
 	pathToFileURL(path: string): URL;
 	fileURLToPath(url: string): string;
 };
+
+async function localBookId(deviceId: string, fileUrl: string): Promise<string> {
+	const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(deviceId + "\n" + fileUrl));
+	const hex = Array.from(new Uint8Array(digest).slice(0, 16), byte => byte.toString(16).padStart(2, "0")).join("");
+	return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
+}
 
 async function scanLocalFolder(input: string, deviceId: string): Promise<{ folder: string; books: Book[] }> {
 	if (!Platform.isDesktopApp) throw new Error("Local folders are available on desktop.");
@@ -40,6 +50,7 @@ async function scanLocalFolder(input: string, deviceId: string): Promise<{ folde
 	let folder: string;
 	try {
 		folder = await fs.realpath(requested);
+		const before = await fs.stat(folder);
 		const pending = [{ directory: folder, categories: [] as string[] }];
 		while (pending.length) {
 			const { directory, categories } = pending.pop()!;
@@ -56,9 +67,7 @@ async function scanLocalFolder(input: string, deviceId: string): Promise<{ folde
 					const readUrl = absolute.startsWith("\\\\")
 						? "file://///" + absolute.slice(2).split("\\").map(encodeURIComponent).join("/")
 						: fileUrl;
-					const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(deviceId + "\n" + fileUrl));
-					const hex = Array.from(new Uint8Array(digest).slice(0, 16), byte => byte.toString(16).padStart(2, "0")).join("");
-					const id = [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
+					const id = await localBookId(deviceId, fileUrl);
 					books.push({
 						source: "local", id, title: entry.name.slice(0, -4), category: categories.join(" / ") || "Uncategorized",
 						sizeBytes: info.size, format: "pdf", readUrl, availability: "available",
@@ -67,6 +76,8 @@ async function scanLocalFolder(input: string, deviceId: string): Promise<{ folde
 				}
 			}
 		}
+		const after = await fs.stat(requested);
+		if (before.dev !== after.dev || before.ino !== after.ino) throw new Error("The PDF folder changed during the scan.");
 	} catch {
 		throw new Error("Could not scan this folder. Check that the folder and its PDFs are accessible.");
 	}
@@ -92,6 +103,21 @@ export class LocalLibraryProvider implements LibraryProvider<{ folder: string; b
 
 	async readCatalog() {
 		return scanLocalFolder(this.folder, this.deviceId);
+	}
+
+	async ownsReference(folder: string, id: string, url: string): Promise<boolean> {
+		if (!url.startsWith("file:///") || !/\.pdf$/i.test(url)) return false;
+		const path = require("node:path");
+		const { fileURLToPath, pathToFileURL } = require("node:url");
+		let absolute: string;
+		try {
+			absolute = fileURLToPath(url.startsWith("file://///") ? "file://" + url.slice(10) : url);
+		} catch {
+			return false;
+		}
+		const relative = path.relative(folder, absolute);
+		return Boolean(relative) && relative !== ".." && !relative.startsWith(".." + path.sep)
+			&& !path.isAbsolute(relative) && id === await localBookId(this.deviceId, pathToFileURL(absolute).href);
 	}
 
 	async checkPDF(url: string): Promise<void> {

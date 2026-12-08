@@ -167,11 +167,23 @@ it("renders the library when Obsidian opens the workspace view", async () => {
 		})),
 		origin: "https://books.example.test",
 		pdfPlusStatus: () => "enabled",
+		refresh: vi.fn(),
+		libraryViewOpened: vi.fn(),
 		run: (action: () => Promise<unknown>) => action(),
 	} as unknown as LibraryPlugin;
 	const view = new LibraryView({} as ConstructorParameters<typeof LibraryView>[0], plugin);
 
 	await (view as unknown as { open(): Promise<void> }).open();
+	expect(plugin.libraryViewOpened).toHaveBeenCalledOnce();
+	const header = (view.contentEl as unknown as { children: { children: HTMLButtonElement[] }[] }).children[0];
+	const refresh = header.children.find(button => button.getAttribute("aria-label") === "Refresh library")!;
+	expect(refresh.hidden).toBe(false);
+	expect(refresh.disabled).toBe(false);
+	(refresh as unknown as { listeners: Map<string, () => void> }).listeners.get("click")!();
+	expect(plugin.refresh).toHaveBeenCalledOnce();
+	plugin.busy = true;
+	await view.render();
+	expect(refresh.disabled).toBe(true);
 
 	const content = view.contentEl as unknown as { find: (text: string) => { listeners: Map<string, () => void> } | undefined };
 	expect(JSON.stringify(content)).toContain("Test book 10");
@@ -344,6 +356,7 @@ it("resumes the most recently read available book at its saved page", async () =
 		books, openBook, origin: "https://books.example.test", connected: true,
 		storage: { personals: () => new Map(), progress: () => progress, deletedBookIds: () => new Set() },
 		pdfPlusStatus: () => "enabled",
+		libraryViewOpened: vi.fn(),
 		run: (action: () => Promise<unknown>) => action(),
 	} as unknown as LibraryPlugin;
 	const view = new LibraryView({} as ConstructorParameters<typeof LibraryView>[0], plugin);
