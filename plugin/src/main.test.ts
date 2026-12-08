@@ -181,7 +181,7 @@ it("reconciles missing remote records only after a successful catalog read", asy
 });
 
 it("prepares the reference while checking the PDF and waits for both before opening", async () => {
-	const book = { id: "12345678-1234-1234-1234-123456789abc", readUrl: "https://library.example/book.pdf" };
+	const book = { id: "12345678-1234-1234-1234-123456789abc", readUrl: "https://library.example/book.pdf", availability: "available" };
 	const file = { path: referencePath(book.id) };
 	type Response = { status: number; headers: Record<string, string> };
 	let respond!: (response: Response) => void;
@@ -190,6 +190,7 @@ it("prepares the reference while checking the PDF and waits for both before open
 	const openFile = vi.fn().mockResolvedValue(undefined);
 	const library = new LibraryPlugin({} as never, {} as never);
 	Object.assign(library, {
+		books: [book],
 		app: { workspace: { getLeaf: () => ({ openFile }) } },
 		storage: { personals: () => new Map(), folderReference: () => undefined, ensureReference },
 	});
@@ -236,4 +237,81 @@ it("saves a settled PDF++ page once and preserves progress when the reader reope
 	vi.advanceTimersByTime(2000);
 	await sample();
 	expect(saveProgress).toHaveBeenCalledTimes(1);
+});
+
+it.each(["remote", "local"])("rejects copying the link from a stale %s menu", async source => {
+	const library = new LibraryPlugin({} as never, {} as never);
+	const ensureReference = vi.fn();
+	Object.assign(library, { storage: { ensureReference } });
+	const book = {
+		id: "12345678-1234-1234-1234-123456789abc", title: "Book", category: "Test", format: "pdf",
+		availability: "available", sizeBytes: 10, etag: "tag", lastModified: "2026-01-01T00:00:00Z",
+		readUrl: source === "local" ? "file:///Books/Book.pdf" : "https://library.example/file",
+		...(source === "local" ? { source: "local" as const } : {}),
+	} as const;
+	await expect(library.copyLink(book)).rejects.toThrow("no longer available");
+	expect(ensureReference).not.toHaveBeenCalled();
+});
+
+it.each(["before", "during"])("processes a snapshot queued %s a failed refresh", async order => {
+	const origin = "https://library.example";
+	const library = new LibraryPlugin({} as never, {} as never);
+	const sync = library as unknown as { snapshotDirty: boolean; flushSnapshot(): Promise<void> };
+	const books: never[] = [];
+	const state = { origin, version: "sync-version", books };
+	let finishRead!: (value: unknown) => void;
+	const snapshot = vi.fn().mockResolvedValue(state);
+	if (order === "before") snapshot.mockImplementationOnce(() => new Promise(resolve => { finishRead = resolve; }));
+	Object.assign(library, {
+		origin, app: { workspace: { getLeavesOfType: () => [] } },
+		storage: { snapshot, reconcileHiddenReferences: vi.fn() },
+	});
+	let failRequest!: (error: Error) => void;
+	requestUrl.mockImplementation(() => new Promise((_, reject) => { failRequest = reject; }));
+	const notify = () => {
+		sync.snapshotDirty = true;
+		return sync.flushSnapshot();
+	};
+	let pending = Promise.resolve();
+	if (order === "before") pending = notify();
+	const refresh = library.refresh();
+	if (order === "before") {
+		finishRead(state);
+		await pending;
+	} else {
+		await notify();
+		expect(snapshot).not.toHaveBeenCalled();
+	}
+	failRequest(new Error("Offline"));
+	await refresh;
+	expect(library.books).toBe(books);
+	expect(snapshot).toHaveBeenCalledTimes(order === "before" ? 2 : 1);
+});
+
+it("keeps an online catalog when a superseded opaque snapshot arrives", async () => {
+	const origin = "https://library.example";
+	const library = new LibraryPlugin({} as never, {} as never);
+	const sync = library as unknown as { loadSnapshot(): Promise<void> };
+	const oldBooks: never[] = [];
+	const oldState = { origin, version: "z-opaque", books: oldBooks };
+	const snapshot = vi.fn().mockResolvedValue(oldState);
+	Object.assign(library, {
+		origin, app: { workspace: { getLeavesOfType: () => [] } },
+		storage: { snapshot, reconcileHiddenReferences: vi.fn(), reconcileReferences: vi.fn(), saveSnapshot: vi.fn() },
+	});
+	await sync.loadSnapshot();
+	expect(library.books).toBe(oldBooks);
+	requestUrl
+		.mockResolvedValueOnce({ status: 200, json: { version: "1", catalogReady: true, catalogVersion: "a-opaque" } })
+		.mockResolvedValueOnce({ status: 200, json: { version: "a-opaque", books: [], nextCursor: "" } });
+	await library.refresh();
+	const onlineBooks = library.books;
+	expect(onlineBooks).not.toBe(oldBooks);
+	requestUrl.mockRejectedValueOnce(new Error("Offline"));
+	await library.refresh();
+	await sync.loadSnapshot();
+	expect(library.books).toBe(onlineBooks);
+	snapshot.mockResolvedValueOnce({ ...oldState, origin: "https://other.example", version: "unknown" });
+	await sync.loadSnapshot();
+	expect(library.books).toBe(onlineBooks);
 });

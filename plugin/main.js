@@ -21,7 +21,7 @@ var __copyProps = (to, from, except, desc) => {
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "symbol" ? key + "" : key, value);
 
-// local-typescript:D:\Projetos\folio-shelf\plugin\src\local.ts
+// local-typescript:C:\Users\Klaus\AppData\Local\Temp\folio-implementation-e04c7361\plugin\src\local.ts
 var local_exports = {};
 __export(local_exports, {
   LocalLibraryProvider: () => LocalLibraryProvider
@@ -80,12 +80,20 @@ async function scanLocalFolder(input, deviceId) {
   books.sort((a, b) => a.readUrl.localeCompare(b.readUrl));
   return { folder, books };
 }
+function localPDFPath(url) {
+  const { fileURLToPath } = require("node:url");
+  if (!url.startsWith("file://///")) return fileURLToPath(url);
+  const parts = url.slice(10).split("/").map(decodeURIComponent);
+  if (parts.length < 3 || parts.some((part) => !part || /[\\/\x00]/.test(part) || part === "." || part === "..")) {
+    throw new Error("Invalid UNC file URL.");
+  }
+  return "\\\\" + parts.join("\\");
+}
 async function checkLocalPDF(url) {
   if (!import_obsidian5.Platform.isDesktopApp) throw new Error("Local folders are available on desktop.");
-  const { fileURLToPath } = require("node:url");
   const { stat } = require("node:fs/promises");
   try {
-    const path = url.startsWith("file://///") ? decodeURIComponent(url.slice(8)) : fileURLToPath(url);
+    const path = localPDFPath(url);
     if ((await stat(path)).isFile()) return;
   } catch {
   }
@@ -93,7 +101,7 @@ async function checkLocalPDF(url) {
 }
 var import_obsidian5, LocalLibraryProvider;
 var init_local = __esm({
-  "local-typescript:D:\\Projetos\\folio-shelf\\plugin\\src\\local.ts"() {
+  "local-typescript:C:\\Users\\Klaus\\AppData\\Local\\Temp\\folio-implementation-e04c7361\\plugin\\src\\local.ts"() {
     import_obsidian5 = require("obsidian");
     LocalLibraryProvider = class {
       constructor(folder, deviceId) {
@@ -106,10 +114,10 @@ var init_local = __esm({
       async ownsReference(folder, id, url) {
         if (!url.startsWith("file:///") || !/\.pdf$/i.test(url)) return false;
         const path = require("node:path");
-        const { fileURLToPath, pathToFileURL } = require("node:url");
+        const { pathToFileURL } = require("node:url");
         let absolute;
         try {
-          absolute = fileURLToPath(url.startsWith("file://///") ? "file://" + url.slice(10) : url);
+          absolute = localPDFPath(url);
         } catch {
           return false;
         }
@@ -123,7 +131,7 @@ var init_local = __esm({
   }
 });
 
-// local-typescript:D:\Projetos\folio-shelf\plugin\src\main.ts
+// local-typescript:C:\Users\Klaus\AppData\Local\Temp\folio-implementation-e04c7361\plugin\src\main.ts
 var main_exports = {};
 __export(main_exports, {
   default: () => LibraryPlugin
@@ -131,10 +139,10 @@ __export(main_exports, {
 module.exports = __toCommonJS(main_exports);
 var import_obsidian6 = require("obsidian");
 
-// local-typescript:D:\Projetos\folio-shelf\plugin\src\migration.ts
+// local-typescript:C:\Users\Klaus\AppData\Local\Temp\folio-implementation-e04c7361\plugin\src\migration.ts
 var import_obsidian2 = require("obsidian");
 
-// local-typescript:D:\Projetos\folio-shelf\plugin\src\model.ts
+// local-typescript:C:\Users\Klaus\AppData\Local\Temp\folio-implementation-e04c7361\plugin\src\model.ts
 var ROOT = "Library";
 var LEGACY_ROOT = "Biblioteca";
 var idPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -193,7 +201,7 @@ function bookFileName(title) {
   return !name || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name) ? "Book " + slug(title) : name;
 }
 
-// local-typescript:D:\Projetos\folio-shelf\plugin\src\storage.ts
+// local-typescript:C:\Users\Klaus\AppData\Local\Temp\folio-implementation-e04c7361\plugin\src\storage.ts
 var import_obsidian = require("obsidian");
 var LibraryStorage = class {
   constructor(app, root, legacyLayout) {
@@ -272,6 +280,11 @@ var LibraryStorage = class {
   }
   removeReferences(shouldRemove, matches) {
     const cleanup = this.referenceCleanup.then(async () => {
+      const pending = [...this.pendingRefs].filter(([path]) => {
+        const id = path.slice(path.lastIndexOf("/") + 1, -4);
+        return idPattern.test(id) && path === this.referencePath(id) && shouldRemove(id);
+      });
+      await Promise.allSettled(pending.map(([, task]) => task));
       const folder = this.app.vault.getAbstractFileByPath(this.root + "/_refs");
       if (!(folder instanceof import_obsidian.TFolder)) return;
       let failed = false;
@@ -593,7 +606,7 @@ var LibraryStorage = class {
   }
 };
 
-// local-typescript:D:\Projetos\folio-shelf\plugin\src\migration.ts
+// local-typescript:C:\Users\Klaus\AppData\Local\Temp\folio-implementation-e04c7361\plugin\src\migration.ts
 var migrationKey = "obsidian-library-data-migration";
 var folders = ["_state", "_refs"];
 function pendingMigration(app) {
@@ -707,7 +720,7 @@ async function updateReferences(app, from, to) {
   }
 }
 
-// local-typescript:D:\Projetos\folio-shelf\plugin\src\remote.ts
+// local-typescript:C:\Users\Klaus\AppData\Local\Temp\folio-implementation-e04c7361\plugin\src\remote.ts
 var import_obsidian3 = require("obsidian");
 var CatalogPendingError = class extends Error {
 };
@@ -799,6 +812,9 @@ var RemoteLibraryProvider = class {
       }
     });
   }
+  ownsReference(id, url) {
+    return url === this.origin + "/api/v1/books/" + id + "/file";
+  }
   checkVersion() {
     return checkServer(this.requestCatalog);
   }
@@ -810,7 +826,7 @@ var RemoteLibraryProvider = class {
   }
 };
 
-// local-typescript:D:\Projetos\folio-shelf\plugin\src\view.ts
+// local-typescript:C:\Users\Klaus\AppData\Local\Temp\folio-implementation-e04c7361\plugin\src\view.ts
 var import_obsidian4 = require("obsidian");
 var VIEW = "folio-shelf";
 var DETAILS_VIEW = "folio-shelf-details";
@@ -1175,8 +1191,8 @@ var LibraryView = class extends import_obsidian4.ItemView {
       add("Open book", "book-open", () => this.continue(book));
       if (!import_obsidian4.Platform.isMobile) add("Open to the side", "columns-2", () => this.continue(book, true));
       if ((progress?.page ?? 1) > 1) add("Open at first page", "file-text", () => this.plugin.openBook(book));
+      add("Copy PDF link", "link", () => this.plugin.copyLink(book));
     }
-    add("Copy PDF link", "link", () => this.plugin.copyLink(book));
     options.addSeparator();
     add("Open book record", "notebook-pen", () => this.plugin.openNote(book));
     add("Create note", "file-plus", () => this.studyNoteDialog(book));
@@ -2002,7 +2018,7 @@ function renderLibrarySettings(container, plugin, onSuccess) {
   });
 }
 
-// local-typescript:D:\Projetos\folio-shelf\plugin\src\main.ts
+// local-typescript:C:\Users\Klaus\AppData\Local\Temp\folio-implementation-e04c7361\plugin\src\main.ts
 var LOCAL_FOLDER_KEY = "obsidian-library-local-folder";
 var LibraryPlugin = class extends import_obsidian6.Plugin {
   constructor() {
@@ -2029,6 +2045,8 @@ var LibraryPlugin = class extends import_obsidian6.Plugin {
     __publicField(this, "refreshTask");
     __publicField(this, "changingSource", false);
     __publicField(this, "catalogIdentity");
+    __publicField(this, "supersededVersions", /* @__PURE__ */ new Map());
+    __publicField(this, "snapshotTask");
     __publicField(this, "snapshotSaved", false);
     __publicField(this, "reloadTimer");
     __publicField(this, "snapshotDirty", false);
@@ -2109,12 +2127,10 @@ var LibraryPlugin = class extends import_obsidian6.Plugin {
         window.clearTimeout(this.reloadTimer);
         this.reloadTimer = window.setTimeout(() => {
           if (this.migrating || this.dataMigration) return;
-          const dirty = this.snapshotDirty;
           const referencesDirty = this.referencesDirty;
-          this.snapshotDirty = false;
           this.referencesDirty = false;
           void this.run(async () => {
-            if (dirty && !this.busy) await this.loadSnapshot();
+            await this.flushSnapshot();
             try {
               if (referencesDirty) await this.storage.reconcileHiddenReferences(this.books);
             } finally {
@@ -2141,7 +2157,8 @@ var LibraryPlugin = class extends import_obsidian6.Plugin {
         if (file.path.endsWith(".md")) this.redrawDetails();
       }));
       void this.run(async () => {
-        await this.loadSnapshot();
+        this.snapshotDirty = true;
+        await this.flushSnapshot();
         this.redraw();
         await this.refresh();
       });
@@ -2160,20 +2177,38 @@ var LibraryPlugin = class extends import_obsidian6.Plugin {
   }
   async loadSnapshot() {
     if (this.localFolder || this.dataMigration) return;
-    const identity = this.catalogIdentity;
     try {
       const state = await this.storage.snapshot();
-      if (this.stopped || this.localFolder || this.busy || this.catalogIdentity !== identity) return;
+      if (this.stopped || this.localFolder || this.migrating || this.dataMigration) return;
+      if (this.busy || this.changingSource) {
+        this.snapshotDirty = true;
+        return;
+      }
       if (!state || this.origin && state.origin !== this.origin) {
         this.snapshotSaved = false;
         return;
       }
+      if (!this.hasCatalog(state.origin, state.version) && (this.connected || this.supersededVersions.get(state.origin)?.has(state.version))) {
+        this.snapshotSaved = false;
+        return;
+      }
+      const changed = !this.hasCatalog(state.origin, state.version);
       this.applyCatalog(state.origin, state);
       this.snapshotSaved = true;
       await this.run(() => this.storage.reconcileHiddenReferences(state.books));
+      if (changed) void this.regenerateReferences();
     } catch {
       if (!this.stopped) this.error = "Could not read the synced catalog.";
     }
+  }
+  flushSnapshot() {
+    if (this.snapshotTask) return this.snapshotTask;
+    if (!this.snapshotDirty || this.busy || this.changingSource || this.migrating || this.dataMigration) return Promise.resolve();
+    this.snapshotDirty = false;
+    this.snapshotTask = this.loadSnapshot().finally(() => {
+      this.snapshotTask = void 0;
+    });
+    return this.snapshotTask.then(() => this.flushSnapshot());
   }
   hasCatalog(origin, version) {
     return this.catalogIdentity?.origin === origin && this.catalogIdentity.version === version;
@@ -2192,7 +2227,6 @@ var LibraryPlugin = class extends import_obsidian6.Plugin {
     this.catalogIdentity = { origin, version: state.version };
     this.snapshotSaved = false;
     this.setBooks(state.books);
-    void this.regenerateReferences();
   }
   async regenerateReferences() {
     if (this.stopped || this.migrating || this.dataMigration) return;
@@ -2207,9 +2241,9 @@ var LibraryPlugin = class extends import_obsidian6.Plugin {
       do {
         this.regenerateAgain = false;
         source = this.books;
-        const personals = this.storage.personals();
         failed = false;
         if (!source.length || this.localFolder) break;
+        const personals = this.storage.personals();
         const hidden = this.storage.deletedBookIds();
         for (const [index, book] of source.entries()) {
           if (this.stopped || this.migrating || this.dataMigration || source !== this.books) break;
@@ -2217,7 +2251,7 @@ var LibraryPlugin = class extends import_obsidian6.Plugin {
           try {
             await this.storage.ensureReference(book);
             const linked = this.storage.folderReference(personals.get(book.id));
-            if (linked) await this.storage.ensureReference(book, linked);
+            if (linked && source === this.books) await this.storage.ensureReference(book, linked);
           } catch {
             failed = true;
           }
@@ -2252,8 +2286,13 @@ var LibraryPlugin = class extends import_obsidian6.Plugin {
   refresh() {
     if (this.stopped || this.migrating || this.dataMigration || this.changingSource || !this.localFolder && !this.origin) return Promise.resolve();
     const folder = this.localFolder;
-    return this.refreshTask ?? (this.refreshTask = (folder ? this.refreshLocal(folder) : this.refreshCatalog(this.origin)).finally(() => {
-      this.refreshTask = void 0;
+    return this.refreshTask ?? (this.refreshTask = (folder ? this.refreshLocal(folder) : this.refreshCatalog(this.origin)).finally(async () => {
+      try {
+        await this.flushSnapshot();
+      } finally {
+        this.refreshTask = void 0;
+        this.redraw();
+      }
     }));
   }
   async refreshLocal(folder) {
@@ -2296,8 +2335,28 @@ var LibraryPlugin = class extends import_obsidian6.Plugin {
       this.lastRefresh = /* @__PURE__ */ new Date();
     } finally {
       this.changingSource = false;
+      await this.flushSnapshot();
       this.redraw();
     }
+  }
+  async readRemoteCatalog(origin, provider) {
+    const version = await provider.checkVersion();
+    return version && !this.localFolder && this.hasCatalog(origin, version) ? { version, books: this.books } : provider.readCatalog();
+  }
+  async publishRemoteCatalog(origin, state, provider) {
+    const previous = this.catalogIdentity;
+    if (previous?.origin === origin && previous.version !== state.version) {
+      const versions = this.supersededVersions.get(origin) ?? /* @__PURE__ */ new Set();
+      versions.add(previous.version);
+      this.supersededVersions.set(origin, versions);
+    }
+    this.supersededVersions.get(origin)?.delete(state.version);
+    const changed = !this.hasCatalog(origin, state.version);
+    this.applyCatalog(origin, state);
+    this.connected = true;
+    this.lastRefresh = /* @__PURE__ */ new Date();
+    await this.reconcileReferences(state.books, (id, url) => provider.ownsReference(id, url));
+    if (changed) void this.regenerateReferences();
   }
   async refreshCatalog(origin) {
     this.busy = true;
@@ -2305,14 +2364,9 @@ var LibraryPlugin = class extends import_obsidian6.Plugin {
     this.redraw();
     try {
       const provider = new RemoteLibraryProvider(origin);
-      const version = await provider.checkVersion();
+      const state = await this.readRemoteCatalog(origin, provider);
       if (this.stopped || this.origin !== origin) return;
-      const state = version && this.hasCatalog(origin, version) ? { version, books: this.books } : await provider.readCatalog();
-      if (this.stopped || this.origin !== origin) return;
-      this.applyCatalog(origin, state);
-      this.connected = true;
-      this.lastRefresh = /* @__PURE__ */ new Date();
-      await this.reconcileReferences(state.books, (id, url) => url === origin + "/api/v1/books/" + id + "/file");
+      await this.publishRemoteCatalog(origin, state, provider);
       if (this.snapshotSaved || this.migrating || this.dataMigration) return;
       try {
         await this.storage.saveSnapshot({ schema: 1, origin, ...state });
@@ -2336,17 +2390,13 @@ var LibraryPlugin = class extends import_obsidian6.Plugin {
     try {
       await this.refreshTask;
       const provider = new RemoteLibraryProvider(origin);
-      const version = await provider.checkVersion();
-      const state = version && !this.localFolder && this.hasCatalog(origin, version) ? { version, books: this.books } : await provider.readCatalog();
+      const state = await this.readRemoteCatalog(origin, provider);
       if (this.stopped) return;
       await this.saveSettings(origin);
       if (import_obsidian6.Platform.isDesktopApp) this.app.saveLocalStorage(LOCAL_FOLDER_KEY, "");
       this.localFolder = "";
-      this.applyCatalog(origin, state);
-      this.connected = true;
-      this.lastRefresh = /* @__PURE__ */ new Date();
       this.error = "";
-      await this.reconcileReferences(state.books, (id, url) => url === origin + "/api/v1/books/" + id + "/file");
+      await this.publishRemoteCatalog(origin, state, provider);
       if (!this.snapshotSaved) {
         try {
           await this.storage.saveSnapshot({ schema: 1, origin, ...state });
@@ -2357,6 +2407,7 @@ var LibraryPlugin = class extends import_obsidian6.Plugin {
       }
     } finally {
       this.changingSource = false;
+      await this.flushSnapshot();
       this.redraw();
     }
   }
@@ -2446,12 +2497,18 @@ var LibraryPlugin = class extends import_obsidian6.Plugin {
   async openPDF(book, page, side = false) {
     if (this.pdfPlusStatus() === "disabled") throw new Error("Enable PDF++ to open external references.");
     if (book.availability === "missing") throw new Error("Book not found on the server.");
+    if (book.source === "local" && !import_obsidian6.Platform.isDesktopApp) throw new Error("Local folders are available on desktop.");
+    book = this.currentAvailableBook(book);
     const linked = this.storage.folderReference(this.storage.personals().get(book.id));
-    if (book.source === "local") await (await this.localProvider(this.localFolder)).checkPDF(book.readUrl);
+    if (book.source === "local") {
+      await (await this.localProvider(this.localFolder)).checkPDF(book.readUrl);
+      book = this.currentAvailableBook(book);
+    }
     const available = (book.source === "local" ? Promise.resolve() : new RemoteLibraryProvider(this.origin).checkPDF(book.readUrl)).catch((error) => {
       throw new Error("Could not load the PDF. " + (error instanceof Error ? error.message : "Check your connection to the library server."));
     });
     const [file] = await Promise.all([this.storage.ensureReference(book, linked), available]);
+    this.currentAvailableBook(book);
     const leaf = this.app.workspace.getLeaf(side ? "split" : "tab");
     if (page > 1) {
       try {
@@ -2469,8 +2526,14 @@ var LibraryPlugin = class extends import_obsidian6.Plugin {
     const note = await this.storage.note(book, this.studyRoot);
     await this.app.workspace.getLeaf("tab").openFile(note);
   }
+  currentAvailableBook(book) {
+    const current = this.books.find((candidate) => candidate.id === book.id && candidate.source === book.source && candidate.readUrl === book.readUrl && candidate.availability === "available");
+    if (!current) throw new Error("This book is no longer available in the library.");
+    return current;
+  }
   async copyLink(book) {
-    await this.storage.ensureReference(book);
+    await this.storage.ensureReference(this.currentAvailableBook(book));
+    this.currentAvailableBook(book);
     await navigator.clipboard.writeText("[[" + this.storage.referencePath(book.id) + "]]");
     new import_obsidian6.Notice("Reference copied.");
   }

@@ -1,3 +1,4 @@
+import type { Book } from "./model";
 import { expect, it, vi } from "vitest";
 import { Platform } from "obsidian";
 import type LibraryPlugin from "./main";
@@ -74,6 +75,7 @@ vi.mock("obsidian", () => {
 			addItem(build: (item: {
 				setTitle: (title: string) => typeof item;
 				setChecked: (checked: boolean) => typeof item;
+				setIcon: (icon: string) => typeof item;
 				onClick: (select: () => void) => void;
 			}) => void) {
 				let title = "";
@@ -81,10 +83,12 @@ vi.mock("obsidian", () => {
 				const item = {
 					setTitle: (value: string) => { title = value; return item; },
 					setChecked: (value: boolean) => { checked = value; return item; },
+					setIcon: () => item,
 					onClick: (select: () => void) => { menuItems.set(title, { checked, select }); },
 				};
 				build(item);
 			}
+			addSeparator(): void {}
 			onHide(): void {}
 			showAtPosition = showMenu;
 		},
@@ -453,3 +457,18 @@ function dataStorageControls(changeDataFolder: ReturnType<typeof vi.fn>) {
 	const [field, browse, resume] = content.find("Library data folder")!.children;
 	return { plugin, field, browse, resume, content };
 }
+
+it("omits the PDF link action for unavailable books", () => {
+	const plugin = { storage: {} } as unknown as LibraryPlugin;
+	const view = new LibraryView({} as never, plugin);
+	const menu = view as unknown as { bookMenu(book: Book): unknown };
+	const book: Book = {
+		id: "12345678-1234-1234-1234-123456789abc", title: "Book", category: "Test", format: "pdf",
+		readUrl: "https://library.example/file", sizeBytes: 10, etag: "tag",
+		lastModified: "2026-01-01T00:00:00Z", availability: "missing",
+	};
+	menu.bookMenu(book);
+	expect(menuItems.has("Copy PDF link")).toBe(false);
+	menu.bookMenu({ ...book, availability: "available" });
+	expect(menuItems.has("Copy PDF link")).toBe(true);
+});
