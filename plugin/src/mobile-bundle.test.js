@@ -53,7 +53,7 @@ it.each(["iOS", "Android"])("loads the release bundle and reads remotely on simu
 		};
 	});
 	runInNewContext(bundle, {
-		module, require: requireObsidian, URL, TextEncoder, crypto: webcrypto,
+		module, require: requireObsidian, URL, TextEncoder, crypto: webcrypto, performance, setTimeout, clearTimeout,
 		window: { setInterval: () => 1, setTimeout, clearTimeout },
 	});
 	const plugin = new module.exports.default();
