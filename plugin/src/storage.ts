@@ -24,6 +24,7 @@ export interface Personal {
 export class LibraryStorage {
 	private pendingNotes = new Map<string, Promise<TFile>>();
 	private pendingRefs = new Map<string, Promise<TFile>>();
+	private referenceCleanup = Promise.resolve();
 
 	readonly statePath: string;
 	readonly snapshotPath: string;
@@ -67,6 +68,15 @@ export class LibraryStorage {
 		return referencePath(bookId, this.root);
 	}
 
+	isDeletionMarker(path: string): boolean {
+		return path.startsWith(this.deletedPath) && path.endsWith(".md")
+			&& idPattern.test(path.slice(this.deletedPath.length, -3));
+	}
+
+	private isHidden(id: string): boolean {
+		return this.app.vault.getAbstractFileByPath(this.deletedPath + id + ".md") instanceof TFile;
+	}
+
 	deletedBookIds(): Set<string> {
 		return new Set(this.app.vault.getMarkdownFiles()
 			.filter(file => file.path === this.deletedPath + file.basename + ".md" && idPattern.test(file.basename))
@@ -81,12 +91,54 @@ export class LibraryStorage {
 		if (!idPattern.test(book.id)) throw new Error("Invalid book ID.");
 		await this.ensureFolder(this.deletedPath.slice(0, -1));
 		const path = this.deletedPath + book.id + ".md";
-		if (this.app.vault.getAbstractFileByPath(path) instanceof TFile) return;
-		try {
-			await this.app.vault.create(path, "---\nbookId: " + book.id + "\n---\n");
-		} catch (error) {
-			if (!(this.app.vault.getAbstractFileByPath(path) instanceof TFile)) throw error;
+		if (!this.isHidden(book.id)) {
+			try {
+				await this.app.vault.create(path, "---\nbookId: " + book.id + "\n---\n");
+			} catch (error) {
+				if (!this.isHidden(book.id)) throw error;
+			}
 		}
+		await this.removeReferences(id => id === book.id && this.isHidden(id), (_, url) => url === book.readUrl);
+	}
+
+	reconcileReferences(books: Book[], ownsReference: (id: string, url: string) => boolean | Promise<boolean>): Promise<void> {
+		const available = new Set(books.filter(book => book.availability === "available").map(book => book.id));
+		return this.write(() => this.removeReferences(id => this.isHidden(id) || !available.has(id), ownsReference));
+	}
+
+	reconcileHiddenReferences(books: Book[]): Promise<void> {
+		const urls = new Map(books.map(book => [book.id, book.readUrl]));
+		return this.write(() => this.removeReferences(id => urls.has(id) && this.isHidden(id), (id, url) => urls.get(id) === url));
+	}
+
+	private removeReferences(
+		shouldRemove: (id: string) => boolean,
+		matches: (id: string, url: string) => boolean | Promise<boolean>,
+	): Promise<void> {
+		const cleanup = this.referenceCleanup.then(async () => {
+			const folder = this.app.vault.getAbstractFileByPath(this.root + "/_refs");
+			if (!(folder instanceof TFolder)) return;
+			let failed = false;
+			for (const file of [...folder.children]) {
+				if (!(file instanceof TFile) || !idPattern.test(file.basename)
+					|| file.path !== this.referencePath(file.basename) || !shouldRemove(file.basename)) continue;
+				try {
+					await this.pendingRefs.get(file.path)?.catch(() => undefined);
+					if (this.app.vault.getAbstractFileByPath(file.path) !== file || file.stat.size > 300) continue;
+					const modified = file.stat.mtime;
+					const url = new TextDecoder().decode(await this.app.vault.readBinary(file));
+					if (await matches(file.basename, url) && shouldRemove(file.basename) && file.stat.mtime === modified
+						&& file.path === this.referencePath(file.basename) && this.app.vault.getAbstractFileByPath(file.path) === file) {
+						await this.app.fileManager.trashFile(file);
+					}
+				} catch {
+					failed = true;
+				}
+			}
+			if (failed) throw new Error("Could not clean up some PDF references. Refresh the library to retry.");
+		});
+		this.referenceCleanup = cleanup.catch(() => undefined);
+		return cleanup;
 	}
 
 	async ensureFolder(path: string): Promise<void> {
@@ -216,7 +268,14 @@ export class LibraryStorage {
 		return this.write(() => this.ensureReferenceInternal(book, path));
 	}
 
+	private canReference(book: Book): boolean {
+		return !this.isHidden(book.id) && book.availability !== "missing";
+	}
+
 	private ensureReferenceInternal(book: Book, path = this.referencePath(book.id)): Promise<TFile> {
+		if (!this.canReference(book)) {
+			return Promise.reject(new Error("This book is no longer available in the library."));
+		}
 		const pending = this.pendingRefs.get(path);
 		if (pending) return pending;
 		const task = this.writeReference(book, path).finally(() => this.pendingRefs.delete(path));
@@ -313,7 +372,7 @@ export class LibraryStorage {
 
 	private async linkFolderInternal(book: Book, input: string): Promise<TFile> {
 		const folder = studyFolder(input, this.root);
-		await this.ensureReferenceInternal(book);
+		if (this.canReference(book)) await this.ensureReferenceInternal(book);
 		const values = this.personals().get(book.id);
 		let fileName = values?.fileName ?? bookFileName(values?.customTitle ?? book.title);
 		const previousReference = this.folderReference(values);
@@ -347,7 +406,7 @@ export class LibraryStorage {
 			await this.ensureFolder(files);
 			await this.app.fileManager.renameFile(old, targetReference);
 		}
-		await this.ensureReferenceInternal(book, targetReference);
+		if (this.canReference(book)) await this.ensureReferenceInternal(book, targetReference);
 		const note = existing ?? await this.createNote(book, notes, fileName);
 		await this.savePersonalInternal(book, { folder, fileName, organized: true });
 		return note;
@@ -368,11 +427,11 @@ export class LibraryStorage {
 	}
 
 	private async findOrCreateNote(book: Book, root: string): Promise<TFile> {
-		await this.ensureReferenceInternal(book);
+		if (this.canReference(book)) await this.ensureReferenceInternal(book);
 		const existing = this.findNote(book);
 		const values = this.personals().get(book.id);
 		const linked = this.folderReference(values);
-		if (linked) await this.ensureReferenceInternal(book, linked);
+		if (linked && this.canReference(book)) await this.ensureReferenceInternal(book, linked);
 		if (existing) return existing;
 		if (values?.folder && linked) return this.createNote(book, values.folder + (values.organized ? "/Notes" : ""), values.fileName!);
 		const fileName = bookFileName(values?.customTitle ?? book.title);

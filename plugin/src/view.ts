@@ -55,6 +55,8 @@ export class LibraryView extends ItemView {
 	private details?: { bookId: string; view: BookDetailsView };
 	private detailsRequest = 0;
 	private connectionButton!: HTMLButtonElement;
+	private refreshButton!: HTMLButtonElement;
+	private refreshTime!: HTMLElement;
 	private personals = new Map<string, Personal>();
 	private heads = new Map<string, Progress[]>();
 	private books: Book[] = [];
@@ -63,6 +65,7 @@ export class LibraryView extends ItemView {
 	getViewType(): string { return VIEW; }
 	getDisplayText(): string { return "Library"; }
 	getIcon(): string { return "library"; }
+	get isOpen(): boolean { return this.isRenderingEnabled; }
 
 	async onOpen(): Promise<void> {
 		await this.mountLibrary();
@@ -77,7 +80,9 @@ export class LibraryView extends ItemView {
 		bar.createEl("h2", { text: "Library" });
 		this.connectionButton = this.button(bar, "", () => this.connection());
 		this.connectionButton.addClass("ol-connection");
+		this.refreshButton = this.iconButton(bar, "Refresh library", "refresh-cw", () => this.plugin.refresh());
 		this.summary = root.createDiv("ol-secondary");
+		this.refreshTime = root.createDiv("ol-secondary");
 		this.message = root.createDiv({ cls: "ol-message", attr: { role: "status" } });
 		const toolbar = root.createDiv("ol-toolbar ol-filters");
 		const search = toolbar.createEl("input", { type: "search", placeholder: "Search by title or author",
@@ -115,6 +120,7 @@ export class LibraryView extends ItemView {
 		this.body = root.createDiv();
 		this.isRenderingEnabled = true;
 		await this.render();
+		this.plugin.libraryViewOpened();
 	}
 
 	private filterControl(parent: HTMLElement, name: string, change: (value: string) => void):
@@ -166,6 +172,10 @@ export class LibraryView extends ItemView {
 		this.updateFilters();
 		const local = Boolean(this.plugin.localFolder);
 		const configured = local || Boolean(this.plugin.origin);
+		this.refreshButton.hidden = !configured;
+		this.refreshButton.disabled = this.plugin.busy || Boolean(this.plugin.dataMigration);
+		this.refreshTime.setText(configured && this.plugin.lastRefresh
+			? "Last refreshed " + this.plugin.lastRefresh.toLocaleTimeString() : "");
 		const state = this.plugin.busy ? "Refreshing" : this.plugin.connected
 			? (local ? "Local folder" : "Connected") : configured ? "Unavailable" : "Set up library";
 		this.connectionButton.setText(state);
@@ -410,7 +420,7 @@ export class LibraryView extends ItemView {
 		const modal = new Modal(this.app);
 		modal.setTitle("Delete from library?");
 		modal.contentEl.createEl("p", {
-			text: "Hide “" + this.title(book) + "” from your library. The original PDF, notes, and reading progress are kept.",
+			text: "Hide “" + this.title(book) + "” from your library and remove its library PDF reference. The original PDF, notes, and reading progress are kept.",
 		});
 		new Setting(modal.contentEl)
 			.addButton(button => button.setButtonText("Cancel").onClick(() => modal.close()))

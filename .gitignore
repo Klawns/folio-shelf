@@ -6,3 +6,6 @@ server/.env
 .env.backup-*
 .books-*
 dist/
+/.agents/
+/.codex/
+/skills-lock.json
