@@ -9,6 +9,7 @@ const requestUrl = vi.hoisted(() => vi.fn());
 
 vi.mock("obsidian", () => ({
 	ItemView: class {},
+	TFolder: class {},
 	Notice: class {},
 	Platform: { isMobile: false },
 	Plugin: class {},
@@ -342,5 +343,87 @@ it.each(["desktop", "mobile"] as const)("opens the saved study note on %s when t
 		expect(createStudyNote).toHaveBeenCalledOnce();
 	} finally {
 		Platform.isMobile = false;
+	}
+});
+
+it("retains the complete offline catalog when two paginated attempts are invalidated", async () => {
+	const origin = "https://library.example";
+	const library = new LibraryPlugin({} as never, {} as never);
+	const id = "12345678-1234-1234-1234-123456789abc";
+	const book: Book = { id, title: "Cached", category: "Test", format: "pdf", sizeBytes: 64, etag: "tag",
+		lastModified: "2026-01-01T00:00:00Z", availability: "missing", readUrl: origin + "/api/v1/books/" + id + "/file" };
+	const cached = { schema: 1, origin, version: "cached", books: [book] };
+	const saveSnapshot = vi.fn();
+	const reconcileReferences = vi.fn();
+	Object.assign(library, {
+		origin, app: { workspace: { getLeavesOfType: () => [] } },
+		storage: { snapshot: async () => cached, saveSnapshot, reconcileReferences, reconcileHiddenReferences: vi.fn(),
+			personals: () => new Map(), deletedBookIds: () => new Set() },
+	});
+	await (library as unknown as { loadSnapshot(): Promise<void> }).loadSnapshot();
+	requestUrl
+		.mockResolvedValueOnce({ status: 200, json: { version: "1", catalogReady: true, catalogVersion: "first" } })
+		.mockResolvedValueOnce({ status: 200, json: { version: "first", books: [], nextCursor: "first:100" } })
+		.mockResolvedValueOnce({ status: 409 })
+		.mockResolvedValueOnce({ status: 200, json: { version: "second", books: [], nextCursor: "second:100" } })
+		.mockResolvedValueOnce({ status: 409 });
+	await library.refresh();
+	expect(requestUrl).toHaveBeenCalledTimes(5);
+	expect(library.books).toBe(cached.books);
+	expect(library.error).toMatch(/consistent catalog version/);
+	expect(saveSnapshot).not.toHaveBeenCalled();
+	expect(reconcileReferences).not.toHaveBeenCalled();
+});
+
+it("updates the open library on the next remote poll after publication", async () => {
+	vi.useFakeTimers();
+	vi.stubGlobal("window", { setInterval, clearTimeout, setTimeout });
+	const origin = "https://library.example";
+	const library = new LibraryPlugin({} as never, {} as never);
+	const view = new LibraryView({} as never, library);
+	Object.assign(view, { isRenderingEnabled: true });
+	const render = vi.spyOn(view, "render").mockResolvedValue();
+	let layoutReady!: () => void;
+	const id = "12345678-1234-1234-1234-123456789abc";
+	const book: Book = { id, title: "Arrival", category: "Test", format: "pdf", sizeBytes: 64, etag: "tag",
+		lastModified: "2026-01-01T00:00:00Z", availability: "available", readUrl: origin + "/api/v1/books/" + id + "/file" };
+	let published = false;
+	requestUrl.mockImplementation(({ url }) => {
+		const version = published ? "published" : "initial";
+		return Promise.resolve({ status: 200, json: url.endsWith("/health")
+			? { version: "1", catalogReady: true, catalogVersion: version }
+			: { version, books: published ? [book] : [], nextCursor: "" } });
+	});
+	Object.assign(library, {
+		loadData: async () => ({ origin }),
+		registerView: vi.fn(), addRibbonIcon: vi.fn(), addCommand: vi.fn(), addSettingTab: vi.fn(),
+		registerEvent: vi.fn(), registerInterval: vi.fn(),
+		app: {
+			loadLocalStorage: () => undefined, saveLocalStorage: vi.fn(),
+			vault: { getAbstractFileByPath: () => undefined, on: vi.fn() },
+			metadataCache: { on: vi.fn() },
+			workspace: { getLeavesOfType: () => [{ view }], getActiveFile: () => undefined,
+				onLayoutReady: (ready: () => void) => { layoutReady = ready; } },
+		},
+	});
+	await library.onload();
+	Object.assign(library, {
+		storage: { snapshot: async () => undefined, saveSnapshot: vi.fn(), reconcileReferences: vi.fn(),
+			personals: () => new Map(), deletedBookIds: () => new Set(), ensureReference: vi.fn() },
+	});
+	try {
+		layoutReady();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(library.books).toEqual([]);
+		render.mockClear();
+		published = true;
+		await vi.advanceTimersByTimeAsync(59_999);
+		expect(library.books).toEqual([]);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(library.books).toEqual([book]);
+		expect(render).toHaveBeenCalled();
+	} finally {
+		library.onunload();
+		vi.clearAllTimers();
 	}
 });
