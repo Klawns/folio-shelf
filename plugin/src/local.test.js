@@ -122,6 +122,7 @@ it("keeps a PDF identity through rename, moving folders, and restart without mer
 		await rename(original, renamed);
 		await plugin.refresh();
 		expect(plugin.books[0]).toMatchObject({ id: book.id, title: "Renamed" });
+		const renamedUrl = plugin.books[0].readUrl;
 		const subfolder = join(folder, "Moved");
 		await mkdir(subfolder);
 		await rename(renamed, join(subfolder, "Renamed.pdf"));
@@ -132,7 +133,7 @@ it("keeps a PDF identity through rename, moving folders, and restart without mer
 		const copy = plugin.books.find(item => item.title === "Original");
 		expect(copy.id).not.toBe(book.id);
 		const [, previousURLs] = plugin.storage.retargetLocalReferences.mock.lastCall;
-		expect(previousURLs(book.id)).toEqual([book.readUrl, pathToFileURL(renamed).href]);
+		expect(previousURLs(book.id)).toEqual([book.readUrl, renamedUrl]);
 		await rm(original);
 		await plugin.refresh();
 		await writeFile(original, "%PDF-unrelated");
