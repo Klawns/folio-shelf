@@ -1,4 +1,5 @@
 import { Notice, Platform, Plugin, PluginSettingTab, TFile, WorkspaceLeaf } from "obsidian";
+import type { SettingDefinitionItem } from "obsidian";
 import { DataMigration, UseExistingLibrary, completeMigration, pendingMigration, planMigration, saveMigration } from "./migration";
 import { Book, LEGACY_ROOT, Progress, endpoint, idPattern, progressHeads, studyFolder } from "./model";
 import type { LocalLibraryProvider } from "./local";
@@ -701,8 +702,29 @@ export default class LibraryPlugin extends Plugin {
 class LibrarySettings extends PluginSettingTab {
 	constructor(private library: LibraryPlugin) { super(library.app, library); }
 
+	getSettingDefinitions(): SettingDefinitionItem[] {
+		return [{
+			type: "group",
+			heading: "Folio Shelf",
+			items: [{
+				name: "Library settings",
+				desc: "Manage your library source, data storage, study notes and appearance.",
+				aliases: [
+					"Storage location", "PDF folder", "Server address", "Library data folder",
+					"Notes folder", "Note template", "Default view", "Cover size",
+					"Show reading progress",
+				],
+				render: setting => {
+					setting.settingEl.empty();
+					renderLibrarySettings(setting.settingEl, this.library);
+				},
+			}],
+		}];
+	}
+
 	display(): void {
 		this.containerEl.empty();
 		renderLibrarySettings(this.containerEl, this.library);
 	}
 }
+
