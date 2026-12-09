@@ -362,8 +362,21 @@ var LibraryStorage = class {
   isHidden(id) {
     return this.app.vault.getAbstractFileByPath(this.deletedPath + id + ".md") instanceof import_obsidian2.TFile;
   }
+  markdownFilesIn(path) {
+    const root = this.app.vault.getAbstractFileByPath(path);
+    if (!(root instanceof import_obsidian2.TFolder)) return [];
+    const files = [];
+    const pending = [root];
+    while (pending.length) {
+      for (const child of pending.pop().children) {
+        if (child instanceof import_obsidian2.TFolder) pending.push(child);
+        else if (child instanceof import_obsidian2.TFile && child.extension === "md") files.push(child);
+      }
+    }
+    return files;
+  }
   deletedBookIds() {
-    return new Set(this.app.vault.getMarkdownFiles().filter((file) => file.path === this.deletedPath + file.basename + ".md" && idPattern.test(file.basename)).map((file) => file.basename));
+    return new Set(this.markdownFilesIn(this.deletedPath.slice(0, -1)).filter((file) => file.path === this.deletedPath + file.basename + ".md" && idPattern.test(file.basename)).map((file) => file.basename));
   }
   deleteFromLibrary(book) {
     return this.write(() => this.deleteFromLibraryInternal(book));
@@ -472,7 +485,7 @@ var LibraryStorage = class {
   }
   personals() {
     const result = /* @__PURE__ */ new Map();
-    for (const file of this.app.vault.getMarkdownFiles()) {
+    for (const file of this.markdownFilesIn(this.personalPath.slice(0, -1))) {
       if (!file.path.startsWith(this.personalPath)) continue;
       const data = this.app.metadataCache.getFileCache(file)?.frontmatter;
       if (data?.bookId !== file.basename) continue;
@@ -511,7 +524,7 @@ var LibraryStorage = class {
   }
   progress() {
     const result = /* @__PURE__ */ new Map();
-    for (const file of this.app.vault.getMarkdownFiles()) {
+    for (const file of this.markdownFilesIn(this.progressPath.slice(0, -1))) {
       if (!file.path.startsWith(this.progressPath)) continue;
       const data = this.app.metadataCache.getFileCache(file)?.frontmatter;
       if (!validProgress(data) || file.path !== this.progressPath + data.bookId + "/" + data.id + ".md") continue;
