@@ -1,0 +1,49 @@
+{
+  "health": {
+    "version": "0.2.1",
+    "catalogReady": true,
+    "catalogVersion": "contract-v1"
+  },
+  "pendingHealth": {
+    "version": "0.2.1",
+    "catalogReady": false
+  },
+  "pages": [
+    {
+      "version": "contract-v1",
+      "nextCursor": "contract-v1:1",
+      "books": [
+        {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "title": "Available book",
+          "category": "Technical",
+          "format": "pdf",
+          "sizeBytes": 1024,
+          "lastModified": "2026-01-01T00:00:00Z",
+          "etag": "available-etag",
+          "availability": "available",
+          "readUrl": "https://library.example/api/v1/books/11111111-1111-4111-8111-111111111111/file"
+        }
+      ]
+    },
+    {
+      "version": "contract-v1",
+      "nextCursor": "",
+      "books": [
+        {
+          "id": "22222222-2222-4222-8222-222222222222",
+          "title": "Unavailable book",
+          "category": "Technical",
+          "format": "pdf",
+          "sizeBytes": 2048,
+          "lastModified": "2026-01-02T00:00:00Z",
+          "etag": "missing-etag",
+          "availability": "missing",
+          "readUrl": "https://library.example/api/v1/books/22222222-2222-4222-8222-222222222222/file"
+        }
+      ]
+    }
+  ],
+  "staleCursorStatus": 409,
+  "partialResponseStatus": 503
+}
