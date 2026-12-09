@@ -10,6 +10,12 @@ import (
 	"testing"
 )
 
+const (
+	contractPageCount        = 2
+	contractFixtureBookCount = 101
+	contractFirstPageSize    = 100
+)
+
 type catalogContract struct {
 	Health        map[string]any `json:"health"`
 	PendingHealth map[string]any `json:"pendingHealth"`
@@ -37,15 +43,15 @@ func loadCatalogContract(t *testing.T) catalogContract {
 
 func TestCatalogContractFixtureMatchesServerPagination(t *testing.T) {
 	contract := loadCatalogContract(t)
-	if len(contract.Pages) != 2 || contract.StaleCursorStatus != http.StatusConflict || contract.PartialResponseStatus != http.StatusServiceUnavailable {
+	if len(contract.Pages) != contractPageCount || contract.StaleCursorStatus != http.StatusConflict || contract.PartialResponseStatus != http.StatusServiceUnavailable {
 		t.Fatalf("fixture does not describe the expected pagination contract: %+v", contract)
 	}
 
 	s := testLibrary(t)
 	first := contract.Pages[0].Books[0]
 	second := contract.Pages[1].Books[0]
-	books := make([]record, 0, 101)
-	for i := range 101 {
+	books := make([]record, 0, contractFixtureBookCount)
+	for i := range contractFixtureBookCount {
 		entry := first
 		if i == 100 {
 			entry = second
@@ -63,7 +69,7 @@ func TestCatalogContractFixtureMatchesServerPagination(t *testing.T) {
 		Books      []book `json:"books"`
 	}
 	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &page) != nil ||
-		page.Version != contract.Pages[0].Version || page.NextCursor == "" || len(page.Books) != 100 {
+		page.Version != contract.Pages[0].Version || page.NextCursor == "" || len(page.Books) != contractFirstPageSize {
 		t.Fatalf("server response diverged from shared contract: %d %s", response.Code, response.Body)
 	}
 
