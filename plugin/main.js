@@ -21,7 +21,7 @@ var __copyProps = (to, from, except, desc) => {
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "symbol" ? key + "" : key, value);
 
-// local-typescript:C:\Users\Klaus\AppData\Local\Temp\folio-implementation-e04c7361\plugin\src\model.ts
+// local-typescript:C:\Users\Fabricio\Documents\PluginLivrosObsidian\plugin\src\model.ts
 function endpoint(value) {
   const url = new URL(value.trim());
   if (url.protocol !== "https:" || url.username || url.password || url.pathname !== "/" || url.href !== url.origin + "/") {
@@ -87,14 +87,14 @@ function bookFileName(title) {
 }
 var ROOT, LEGACY_ROOT, idPattern;
 var init_model = __esm({
-  "local-typescript:C:\\Users\\Klaus\\AppData\\Local\\Temp\\folio-implementation-e04c7361\\plugin\\src\\model.ts"() {
+  "local-typescript:C:\\Users\\Fabricio\\Documents\\PluginLivrosObsidian\\plugin\\src\\model.ts"() {
     ROOT = "Library";
     LEGACY_ROOT = "Biblioteca";
     idPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
   }
 });
 
-// local-typescript:C:\Users\Klaus\AppData\Local\Temp\folio-implementation-e04c7361\plugin\src\local.ts
+// local-typescript:C:\Users\Fabricio\Documents\PluginLivrosObsidian\plugin\src\local.ts
 var local_exports = {};
 __export(local_exports, {
   LocalLibraryProvider: () => LocalLibraryProvider
@@ -202,7 +202,7 @@ async function checkLocalPDF(url) {
 }
 var import_obsidian5, LocalLibraryProvider;
 var init_local = __esm({
-  "local-typescript:C:\\Users\\Klaus\\AppData\\Local\\Temp\\folio-implementation-e04c7361\\plugin\\src\\local.ts"() {
+  "local-typescript:C:\\Users\\Fabricio\\Documents\\PluginLivrosObsidian\\plugin\\src\\local.ts"() {
     import_obsidian5 = require("obsidian");
     init_model();
     LocalLibraryProvider = class {
@@ -242,7 +242,7 @@ var init_local = __esm({
   }
 });
 
-// local-typescript:C:\Users\Klaus\AppData\Local\Temp\folio-implementation-e04c7361\plugin\src\main.ts
+// local-typescript:C:\Users\Fabricio\Documents\PluginLivrosObsidian\plugin\src\main.ts
 var main_exports = {};
 __export(main_exports, {
   default: () => LibraryPlugin
@@ -250,11 +250,11 @@ __export(main_exports, {
 module.exports = __toCommonJS(main_exports);
 var import_obsidian6 = require("obsidian");
 
-// local-typescript:C:\Users\Klaus\AppData\Local\Temp\folio-implementation-e04c7361\plugin\src\migration.ts
+// local-typescript:C:\Users\Fabricio\Documents\PluginLivrosObsidian\plugin\src\migration.ts
 var import_obsidian2 = require("obsidian");
 init_model();
 
-// local-typescript:C:\Users\Klaus\AppData\Local\Temp\folio-implementation-e04c7361\plugin\src\storage.ts
+// local-typescript:C:\Users\Fabricio\Documents\PluginLivrosObsidian\plugin\src\storage.ts
 var import_obsidian = require("obsidian");
 init_model();
 var LibraryStorage = class {
@@ -716,7 +716,7 @@ var LibraryStorage = class {
   }
 };
 
-// local-typescript:C:\Users\Klaus\AppData\Local\Temp\folio-implementation-e04c7361\plugin\src\migration.ts
+// local-typescript:C:\Users\Fabricio\Documents\PluginLivrosObsidian\plugin\src\migration.ts
 var migrationKey = "obsidian-library-data-migration";
 var folders = ["_state", "_refs"];
 function pendingMigration(app) {
@@ -830,10 +830,10 @@ async function updateReferences(app, from, to) {
   }
 }
 
-// local-typescript:C:\Users\Klaus\AppData\Local\Temp\folio-implementation-e04c7361\plugin\src\main.ts
+// local-typescript:C:\Users\Fabricio\Documents\PluginLivrosObsidian\plugin\src\main.ts
 init_model();
 
-// local-typescript:C:\Users\Klaus\AppData\Local\Temp\folio-implementation-e04c7361\plugin\src\remote.ts
+// local-typescript:C:\Users\Fabricio\Documents\PluginLivrosObsidian\plugin\src\remote.ts
 var import_obsidian3 = require("obsidian");
 init_model();
 var CatalogPendingError = class extends Error {
@@ -940,7 +940,7 @@ var RemoteLibraryProvider = class {
   }
 };
 
-// local-typescript:C:\Users\Klaus\AppData\Local\Temp\folio-implementation-e04c7361\plugin\src\view.ts
+// local-typescript:C:\Users\Fabricio\Documents\PluginLivrosObsidian\plugin\src\view.ts
 var import_obsidian4 = require("obsidian");
 init_model();
 var VIEW = "folio-shelf";
@@ -2142,7 +2142,46 @@ function renderLibrarySettings(container, plugin, onSuccess) {
   });
 }
 
-// local-typescript:C:\Users\Klaus\AppData\Local\Temp\folio-implementation-e04c7361\plugin\src\main.ts
+// local-typescript:C:\Users\Fabricio\Documents\PluginLivrosObsidian\plugin\src\pdf-plus.ts
+var PDFPlusAdapter = class {
+  constructor(readLibrary = () => window.pdfPlus?.lib) {
+    this.readLibrary = readLibrary;
+  }
+  observe(path) {
+    const library = this.readLibrary();
+    if (library?.getPDFView?.(true)?.file?.path !== path) return;
+    const viewer = library.getPDFViewer?.(true);
+    const page = viewer?.currentPageNumber;
+    const document = viewer?.pdfDocument;
+    if (!viewer || !document || typeof page !== "number" || !Number.isSafeInteger(page) || page < 1) return;
+    return { viewer, document, page };
+  }
+};
+
+// local-typescript:C:\Users\Fabricio\Documents\PluginLivrosObsidian\plugin\src\progress-capture.ts
+init_model();
+var SETTLE_TIME = 2e3;
+function capturePage(previous, observation, heads, now) {
+  const sameDocument = previous?.viewer === observation.viewer && previous.document === observation.document && previous.bookId === observation.bookId;
+  if (!sameDocument || previous.page !== observation.page) {
+    return {
+      sample: {
+        ...observation,
+        since: now,
+        handled: false,
+        moved: sameDocument
+      },
+      save: false
+    };
+  }
+  if (previous.handled || now - previous.since < SETTLE_TIME) return { sample: previous, save: false };
+  const current = heads[0];
+  const blocked = hasConflict(heads) || current?.completed || observation.page === (current?.page ?? 1) || !previous.moved && observation.page < (current?.page ?? 1);
+  if (blocked) return { sample: { ...previous, handled: true }, save: false };
+  return { sample: previous, save: true };
+}
+
+// local-typescript:C:\Users\Fabricio\Documents\PluginLivrosObsidian\plugin\src\main.ts
 var LOCAL_FOLDER_KEY = "obsidian-library-local-folder";
 var LibraryPlugin = class extends import_obsidian6.Plugin {
   constructor() {
@@ -2179,6 +2218,7 @@ var LibraryPlugin = class extends import_obsidian6.Plugin {
     __publicField(this, "regenerateAgain", false);
     __publicField(this, "pageSample");
     __publicField(this, "savingViewerPage", false);
+    __publicField(this, "pdfPlus", new PDFPlusAdapter());
   }
   async onload() {
     const settings = await this.loadData();
@@ -2570,32 +2610,18 @@ var LibraryPlugin = class extends import_obsidian6.Plugin {
     if (this.migrating || this.dataMigration) return;
     const path = this.app.workspace.getActiveFile()?.path;
     if (!path?.endsWith(".pdf")) return;
-    const pdfPlus = window.pdfPlus?.lib;
-    if (pdfPlus?.getPDFView?.(true)?.file?.path !== path) return;
-    const viewer = pdfPlus.getPDFViewer?.(true);
-    const page = viewer?.currentPageNumber;
-    const document = viewer?.pdfDocument;
-    if (!viewer || !document || typeof page !== "number" || !Number.isSafeInteger(page) || page < 1) return;
-    const previous = this.pageSample;
-    if (previous?.viewer === viewer && previous.document === document && previous.page === page && previous.handled) return;
+    const observation = this.pdfPlus.observe(path);
+    if (!observation) return;
     const book = this.activeBook();
-    if (!book || book.pageCount && page > book.pageCount) return;
-    const sameDocument = previous?.viewer === viewer && previous.document === document && previous.bookId === book.id;
-    if (!sameDocument || previous.page !== page) {
-      this.pageSample = { viewer, document, bookId: book.id, page, since: Date.now(), handled: false, moved: sameDocument };
-      return;
-    }
-    if (Date.now() - previous.since < 2e3 || this.savingViewerPage) return;
+    if (!book || book.pageCount && observation.page > book.pageCount) return;
     const heads = progressHeads(this.storage.progress().get(book.id) ?? []);
-    const current = heads[0];
-    if (hasConflict(heads) || current?.completed || page === (current?.page ?? 1) || !previous.moved && page < (current?.page ?? 1)) {
-      previous.handled = true;
-      return;
-    }
+    const decision = capturePage(this.pageSample, { ...observation, bookId: book.id }, heads, Date.now());
+    this.pageSample = decision.sample;
+    if (!decision.save || this.savingViewerPage) return;
     this.savingViewerPage = true;
     try {
-      await this.record(book, page, false, heads);
-      previous.handled = true;
+      await this.record(book, observation.page, false, heads);
+      decision.sample.handled = true;
     } finally {
       this.savingViewerPage = false;
     }

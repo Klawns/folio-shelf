@@ -122,6 +122,14 @@ func hashFile(root *os.Root, name string, expected fs.FileInfo) (string, error) 
 	return fmt.Sprintf("%x", hash.Sum(nil)), nil
 }
 
+func categoryForPath(name string) string {
+	category := path.Base(path.Dir(name))
+	if category == "." {
+		return "Uncategorized"
+	}
+	return category
+}
+
 func scan(root *os.Root, previous index, origin string) (index, error) {
 	byPath := make(map[string]record)
 	for _, old := range previous.Books {
@@ -147,12 +155,8 @@ func scan(root *os.Root, previous index, origin string) (index, error) {
 				return err
 			}
 		}
-		category := path.Base(path.Dir(name))
-		if category == "." {
-			category = "Sem categoria"
-		}
 		found[name] = record{Path: name, Hash: hash, book: book{
-			ID: old.ID, Title: strings.TrimSuffix(path.Base(name), path.Ext(name)), Category: category,
+			ID: old.ID, Title: strings.TrimSuffix(path.Base(name), path.Ext(name)), Category: categoryForPath(name),
 			Format: "pdf", Size: info.Size(), Modified: info.ModTime().UTC(), ETag: fmt.Sprintf("%q", hash), Availability: "available",
 		}}
 		return nil
@@ -207,6 +211,7 @@ func scan(root *os.Root, previous index, origin string) (index, error) {
 			if moved[old.ID] {
 				continue
 			}
+			old.Category = categoryForPath(old.Path)
 			old.Availability = "missing"
 			old.ReadURL = origin + "/api/v1/books/" + old.ID + "/file"
 			if old.CoverURL != "" {

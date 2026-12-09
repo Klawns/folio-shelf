@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Configure a primeira instalação do Obsidian Library com Docker Compose."""
+"""Configure a primeira instalação do Folio Shelf com Docker Compose."""
 
 import importlib
 import os

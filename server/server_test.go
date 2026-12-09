@@ -64,6 +64,19 @@ func TestHealthReportsCatalogVersion(t *testing.T) {
 	}
 }
 
+func TestCategoryForPath(t *testing.T) {
+	tests := map[string]string{
+		"book.pdf":                "Uncategorized",
+		"fiction/book.pdf":        "fiction",
+		"fiction/nested/book.pdf": "nested",
+	}
+	for name, expected := range tests {
+		if got := categoryForPath(name); got != expected {
+			t.Errorf("categoryForPath(%q) = %q, want %q", name, got, expected)
+		}
+	}
+}
+
 func TestScanPreservesIdentity(t *testing.T) {
 	s := testLibrary(t)
 	put(t, s.root, "book.pdf", "%PDF-1.7 example")

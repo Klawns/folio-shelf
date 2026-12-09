@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Selecione a pasta de PDFs de uma instalação local do Obsidian Library."""
+"""Selecione a pasta de PDFs de uma instalação local do Folio Shelf."""
 
 import argparse
 import os
