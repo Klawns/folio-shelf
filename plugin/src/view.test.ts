@@ -181,8 +181,10 @@ it("renders the library when Obsidian opens the workspace view", async () => {
 
 	await (view as unknown as { open(): Promise<void> }).open();
 	expect(plugin.libraryViewOpened).toHaveBeenCalledOnce();
-	const header = (view.contentEl as unknown as { children: { children: HTMLButtonElement[] }[] }).children[0];
+	const header = (view.contentEl as unknown as { children: { children: Array<HTMLButtonElement & { text: string; cls: string }> }[] }).children[0];
 	const refresh = header.children.find(button => button.getAttribute("aria-label") === "Refresh library")!;
+	expect(header.children.some(button => button.text.includes("Last refreshed"))).toBe(false);
+	expect(header.children.some(button => button.cls === "ol-secondary")).toBe(false);
 	expect(refresh.hidden).toBe(false);
 	expect(refresh.disabled).toBe(false);
 	(refresh as unknown as { listeners: Map<string, () => void> }).listeners.get("click")!();

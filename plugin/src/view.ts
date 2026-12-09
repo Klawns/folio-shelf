@@ -58,7 +58,6 @@ export class LibraryView extends ItemView {
 	private detailsRequest = 0;
 	private connectionButton!: HTMLButtonElement;
 	private refreshButton!: HTMLButtonElement;
-	private refreshTime!: HTMLElement;
 	private personals = new Map<string, Personal>();
 	private progress = new Map<string, ReturnType<typeof readingProgress>>();
 	private books: Book[] = [];
@@ -84,7 +83,6 @@ export class LibraryView extends ItemView {
 		this.connectionButton.addClass("ol-connection");
 		this.refreshButton = this.iconButton(bar, "Refresh library", "refresh-cw", () => this.plugin.refresh());
 		this.summary = root.createDiv("ol-secondary");
-		this.refreshTime = root.createDiv("ol-secondary");
 		this.message = root.createDiv({ cls: "ol-message", attr: { role: "status" } });
 		const toolbar = root.createDiv("ol-toolbar ol-filters");
 		const search = toolbar.createEl("input", { type: "search", placeholder: "Search by title or author",
@@ -181,8 +179,6 @@ export class LibraryView extends ItemView {
 		const configured = local || Boolean(this.plugin.origin);
 		this.refreshButton.hidden = !configured;
 		this.refreshButton.disabled = this.plugin.busy || Boolean(this.plugin.dataMigration);
-		this.refreshTime.setText(configured && this.plugin.lastRefresh
-			? "Last refreshed " + this.plugin.lastRefresh.toLocaleTimeString() : "");
 		const state = this.plugin.busy ? "Refreshing" : this.plugin.connected
 			? (local ? "Local folder" : "Connected") : configured ? "Unavailable" : "Set up library";
 		this.connectionButton.setText(state);
