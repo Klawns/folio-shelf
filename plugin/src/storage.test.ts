@@ -130,7 +130,7 @@ it("restores a deleted book by removing only its deletion marker", async () => {
 	expect(storage.deletedBookIds()).toEqual(new Set(["22345678-1234-1234-1234-123456789abc"]));
 });
 
-it("reconciles missing and synced hidden references without touching user files or other sources", async () => {
+it("preserves references during missing retention and removes synced hidden references", async () => {
 	const { storage, create, files } = testVault();
 	const reference = await storage.ensureReference(book);
 	const otherId = "22345678-1234-1234-1234-123456789abc";
@@ -140,7 +140,7 @@ it("reconciles missing and synced hidden references without touching user files 
 	await storage.reconcileReferences([book], owns);
 	expect(files.has(reference.path)).toBe(true);
 	await storage.reconcileReferences([{ ...book, availability: "missing" }], owns);
-	expect(files.has(reference.path)).toBe(false);
+	expect(files.has(reference.path)).toBe(true);
 	expect(files.has(other.path)).toBe(true);
 	expect(files.has(userFile.path)).toBe(true);
 	await storage.ensureReference(book);

@@ -123,8 +123,8 @@ export class LibraryStorage {
 	}
 
 	reconcileReferences(books: Book[], ownsReference: (id: string, url: string) => boolean | Promise<boolean>): Promise<void> {
-		const available = new Set(books.filter(book => book.availability === "available").map(book => book.id));
-		return this.write(() => this.removeReferences(id => this.isHidden(id) || !available.has(id), ownsReference));
+		const catalogIds = new Set(books.map(book => book.id));
+		return this.write(() => this.removeReferences(id => this.isHidden(id) || !catalogIds.has(id), ownsReference));
 	}
 
 	reconcileHiddenReferences(books: Book[]): Promise<void> {

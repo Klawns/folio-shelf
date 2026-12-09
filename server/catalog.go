@@ -16,18 +16,19 @@ import (
 )
 
 type book struct {
-	ID           string    `json:"id"`
-	Title        string    `json:"title"`
-	Author       string    `json:"author,omitempty"`
-	PageCount    int       `json:"pageCount,omitempty"`
-	CoverURL     string    `json:"coverUrl,omitempty"`
-	Category     string    `json:"category"`
-	Format       string    `json:"format"`
-	Size         int64     `json:"sizeBytes"`
-	Modified     time.Time `json:"lastModified"`
-	ETag         string    `json:"etag"`
-	Availability string    `json:"availability"`
-	ReadURL      string    `json:"readUrl"`
+	ID           string     `json:"id"`
+	Title        string     `json:"title"`
+	Author       string     `json:"author,omitempty"`
+	PageCount    int        `json:"pageCount,omitempty"`
+	CoverURL     string     `json:"coverUrl,omitempty"`
+	Category     string     `json:"category"`
+	Format       string     `json:"format"`
+	Size         int64      `json:"sizeBytes"`
+	Modified     time.Time  `json:"lastModified"`
+	ETag         string     `json:"etag"`
+	Availability string     `json:"availability"`
+	MissingSince *time.Time `json:"missingSince,omitempty"`
+	ReadURL      string     `json:"readUrl"`
 }
 
 type record struct {
@@ -61,6 +62,7 @@ const (
 	filePathSuffix   = "/file"
 	coverPathSuffix  = "/cover"
 	singleMatchCount = 1
+	missingRetention = 7 * 24 * time.Hour
 )
 
 func newID() string {
@@ -181,6 +183,10 @@ func discoverPDFs(root *os.Root, known map[string]pdfObservation) ([]pdfObservat
 }
 
 func reconcileCatalog(observations []pdfObservation, previous index, origin string) index {
+	return reconcileCatalogAfterScan(observations, previous, origin, time.Now(), 0)
+}
+
+func reconcileCatalogAfterScan(observations []pdfObservation, previous index, origin string, now time.Time, pausedFor time.Duration) index {
 	byPath := make(map[string]record)
 	for _, old := range previous.Books {
 		byPath[old.Path] = old
@@ -245,8 +251,21 @@ func reconcileCatalog(observations []pdfObservation, previous index, origin stri
 			if moved[old.ID] {
 				continue
 			}
+			wasMissing := old.Availability == missingStatus
 			old.Category = categoryForPath(old.Path)
 			old.Availability = missingStatus
+			if wasMissing && old.MissingSince != nil {
+				if pausedFor > 0 {
+					shifted := old.MissingSince.Add(pausedFor)
+					old.MissingSince = &shifted
+				}
+				if now.Sub(*old.MissingSince) >= missingRetention {
+					continue
+				}
+			} else {
+				started := now
+				old.MissingSince = &started
+			}
 			old.ReadURL = origin + "/api/v1/books/" + old.ID + filePathSuffix
 			if old.CoverURL != "" {
 				old.CoverURL = strings.TrimSuffix(old.ReadURL, filePathSuffix) + coverPathSuffix
@@ -272,6 +291,10 @@ func reconcileCatalog(observations []pdfObservation, previous index, origin stri
 }
 
 func scan(root *os.Root, previous index, origin string) (index, error) {
+	return scanAfter(root, previous, origin, time.Now(), 0)
+}
+
+func scanAfter(root *os.Root, previous index, origin string, now time.Time, pausedFor time.Duration) (index, error) {
 	known := make(map[string]pdfObservation, len(previous.Books))
 	for _, old := range previous.Books {
 		known[old.Path] = pdfObservation{Path: old.Path, Hash: old.Hash, Size: old.Size, Modified: old.Modified}
@@ -280,5 +303,5 @@ func scan(root *os.Root, previous index, origin string) (index, error) {
 	if err != nil {
 		return previous, err
 	}
-	return reconcileCatalog(observations, previous, origin), nil
+	return reconcileCatalogAfterScan(observations, previous, origin, now, pausedFor), nil
 }

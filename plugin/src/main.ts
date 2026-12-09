@@ -8,8 +8,16 @@ import { LibraryStorage, Personal } from "./storage";
 import { BookDetailsView, DETAILS_VIEW, LibraryView, VIEW, renderLibrarySettings } from "./view";
 import { PDFPlusAdapter } from "./pdf-plus";
 import { PageSample, capturePage } from "./progress-capture";
+import { pausedDuration, reconcileMissingBooks } from "./missing";
 
 const LOCAL_FOLDER_KEY = "obsidian-library-local-folder";
+const LOCAL_SCAN_INTERVAL_MS = 30_000;
+
+interface LocalCatalogSnapshot {
+	books: Book[];
+	lastSuccessfulScan: number;
+	pausedAt?: number;
+}
 
 export default class LibraryPlugin extends Plugin {
 	storage!: LibraryStorage;
@@ -272,15 +280,39 @@ export default class LibraryPlugin extends Plugin {
 		return "obsidian-library-local-identities:" + folder;
 	}
 
+	private localCatalogKey(folder: string): string {
+		return "obsidian-library-local-catalog:" + folder;
+	}
+
+	private localCatalogSnapshot(folder: string): LocalCatalogSnapshot | undefined {
+		const value: unknown = this.app.loadLocalStorage(this.localCatalogKey(folder));
+		if (!value || typeof value !== "object") return;
+		const snapshot = value as Partial<LocalCatalogSnapshot>;
+		if (!Array.isArray(snapshot.books) || !Number.isFinite(snapshot.lastSuccessfulScan)) return;
+		return { books: snapshot.books as Book[], lastSuccessfulScan: snapshot.lastSuccessfulScan!,
+			pausedAt: Number.isFinite(snapshot.pausedAt) ? snapshot.pausedAt : undefined };
+	}
+
+	private pauseLocalCatalog(folder: string): void {
+		const previous = this.localCatalogSnapshot(folder);
+		if (!previous || previous.pausedAt !== undefined) return;
+		this.app.saveLocalStorage(this.localCatalogKey(folder), { ...previous, pausedAt: Date.now() });
+	}
+
 	private async publishLocalCatalog(provider: LocalLibraryProvider, state: Awaited<ReturnType<LocalLibraryProvider["readCatalog"]>>) {
+		const now = Date.now();
+		const previous = this.localCatalogSnapshot(state.folder);
+		const pausedFor = pausedDuration(previous?.lastSuccessfulScan, previous?.pausedAt, now, LOCAL_SCAN_INTERVAL_MS);
+		const books = reconcileMissingBooks(state.books, previous?.books ?? [], now, pausedFor);
+		this.app.saveLocalStorage(this.localCatalogKey(state.folder), { books, lastSuccessfulScan: now });
 		const key = this.localIdentitiesKey(state.folder);
 		if (JSON.stringify(this.app.loadLocalStorage(key)) !== JSON.stringify(state.identities)) {
 			this.app.saveLocalStorage(key, state.identities);
 		}
-		this.setBooks(state.books);
-		await this.reconcileReferences(state.books, (id, url) => provider.ownsReference(state.folder, id, url));
+		this.setBooks(books);
+		await this.reconcileReferences(books, (id, url) => provider.ownsReference(state.folder, id, url));
 		try {
-			await this.storage.retargetLocalReferences(state.books, id => provider.previousURLs(id));
+			await this.storage.retargetLocalReferences(books, id => provider.previousURLs(id));
 		} catch {
 			this.error = "Could not update some moved PDF references. Refresh the library to retry.";
 		}
@@ -326,6 +358,7 @@ export default class LibraryPlugin extends Plugin {
 			if (this.stopped) return;
 			await this.publishLocalCatalog(provider, state);
 		} catch (error) {
+			this.pauseLocalCatalog(folder);
 			this.connected = false;
 			this.error = error instanceof Error ? error.message : "Could not scan the PDF folder.";
 		} finally {

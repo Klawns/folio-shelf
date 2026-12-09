@@ -15,6 +15,21 @@ import (
 
 const testOrigin = "https://books.example.test"
 
+func TestPausedDurationIgnoresUnavailableAndUnobservedIntervals(t *testing.T) {
+	lastScan := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	interval := time.Minute
+	now := lastScan.Add(10 * time.Minute)
+	if got := pausedDuration(scanState{LastSuccessful: lastScan}, now, interval); got != 9*time.Minute {
+		t.Fatalf("unobserved time should pause after one scan interval, got %s", got)
+	}
+	if got := pausedDuration(scanState{LastSuccessful: lastScan, PausedAt: lastScan.Add(time.Minute)}, now, interval); got != 9*time.Minute {
+		t.Fatalf("failed scan should pause from its first failure, got %s", got)
+	}
+	if got := pausedDuration(scanState{LastSuccessful: lastScan}, lastScan.Add(interval), interval); got != 0 {
+		t.Fatalf("normal scan interval should not pause, got %s", got)
+	}
+}
+
 func testLibrary(t *testing.T) *service {
 	t.Helper()
 	dir := t.TempDir()

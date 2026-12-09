@@ -29,11 +29,12 @@ it.each(sources)("indexes and opens external PDFs from a %s path and keeps the s
 		const reference = { path: "reference.pdf" };
 		const ensureReference = vi.fn().mockResolvedValue(reference);
 		const reconcileReferences = vi.fn();
+		const localState = new Map();
 		const plugin = new LibraryPlugin();
 		Object.assign(plugin, {
 			app: {
-				loadLocalStorage: vi.fn(),
-				saveLocalStorage: vi.fn(),
+				loadLocalStorage: key => localState.get(key),
+				saveLocalStorage: (key, value) => localState.set(key, structuredClone(value)),
 				workspace: { getLeavesOfType: () => [], getLeaf: () => ({ openFile }) },
 			},
 			storage: { personals: () => new Map(), folderReference: () => undefined, ensureReference, reconcileReferences, retargetLocalReferences: vi.fn() },
@@ -64,9 +65,15 @@ it.each(sources)("indexes and opens external PDFs from a %s path and keeps the s
 		await rm(join(category, "Book #1.PDF"));
 		await expect(plugin.openBook(book)).rejects.toThrow("Could not find this PDF");
 		await plugin.refresh();
-		expect(plugin.books).toEqual([]);
+		expect(plugin.books).toHaveLength(2);
+		expect(plugin.books.find(candidate => candidate.id === book.id)).toMatchObject({ id: book.id, availability: "missing" });
 		const [books, ownsReference] = reconcileReferences.mock.lastCall;
-		expect(books).toEqual([]);
+		expect(books.find(candidate => candidate.id === book.id)).toMatchObject({ id: book.id, availability: "missing" });
+		const restarted = new LibraryPlugin();
+		Object.assign(restarted, { app: plugin.app, storage: plugin.storage });
+		await restarted.useLocalFolder(sourcePath);
+		expect(restarted.books).toHaveLength(2);
+		expect(restarted.books.find(candidate => candidate.id === book.id)).toMatchObject({ id: book.id, availability: "missing" });
 		await expect(ownsReference(book.id, book.readUrl)).resolves.toBe(true);
 		await expect(ownsReference("not-this-device", book.readUrl)).resolves.toBe(false);
 		const scans = reconcileReferences.mock.calls.length;

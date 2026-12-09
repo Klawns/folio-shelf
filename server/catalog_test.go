@@ -85,3 +85,33 @@ func TestReconcileCatalogRetainsMissingAndRestoresAvailability(t *testing.T) {
 		t.Fatalf("missing record did not restore: %+v", restored.Books)
 	}
 }
+
+func TestMissingBookRetentionPausesDuringUnavailableScans(t *testing.T) {
+	started := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	old := previousRecord(firstBookID, "book.pdf", firstHash)
+	old.Availability = availableStatus
+	previous := index{Version: "before", Books: []record{old}}
+	missing := reconcileCatalogAfterScan(nil, previous, testOrigin, started, 0)
+	if len(missing.Books) != 1 || missing.Books[0].MissingSince == nil || !missing.Books[0].MissingSince.Equal(started) {
+		t.Fatalf("missing record should start its recovery window on the first successful scan: %+v", missing.Books)
+	}
+	unchanged := reconcileCatalogAfterScan(nil, missing, testOrigin, started.Add(time.Minute), 0)
+	if unchanged.Version != missing.Version {
+		t.Fatal("successful scans should not churn the catalog version during normal retention")
+	}
+
+	resume := started.Add(10 * 24 * time.Hour)
+	paused := reconcileCatalogAfterScan(nil, missing, testOrigin, resume, 10*24*time.Hour)
+	if len(paused.Books) != 1 || paused.Books[0].MissingSince == nil || !paused.Books[0].MissingSince.Equal(resume) {
+		t.Fatalf("unavailable time must not consume the recovery window: %+v", paused.Books)
+	}
+
+	stillRecoverable := reconcileCatalogAfterScan(nil, paused, testOrigin, resume.Add(6*24*time.Hour), 0)
+	if len(stillRecoverable.Books) != 1 {
+		t.Fatal("record should remain recoverable before seven valid days")
+	}
+	expired := reconcileCatalogAfterScan(nil, stillRecoverable, testOrigin, resume.Add(7*24*time.Hour), 0)
+	if len(expired.Books) != 0 {
+		t.Fatalf("record should expire after seven valid days: %+v", expired.Books)
+	}
+}
