@@ -423,7 +423,7 @@ export default class LibraryPlugin extends Plugin {
 			const next = nextById.get(previous.id);
 			if (!next || previous.source !== undefined || !hidden.has(previous.id) || !previous.etag) return [];
 			return next.source === undefined && next.availability === "available"
-				&& next.etag && next.etag !== previous.etag ? [previous] : [];
+				&& (previous.availability === "missing" || (next.etag && next.etag !== previous.etag)) ? [previous] : [];
 		});
 		await Promise.all(replaced.map(book => this.storage.restoreDeletedBook(book.id)));
 	}
@@ -635,6 +635,30 @@ export default class LibraryPlugin extends Plugin {
 		} finally {
 			this.redraw();
 		}
+	}
+
+	async removeMissingBook(book: Book): Promise<void> {
+		if (book.availability !== "missing") throw new Error("Only missing books can be removed permanently.");
+		if (this.localFolder) {
+			const snapshot = this.localCatalogSnapshot(this.localFolder);
+			if (snapshot) this.app.saveLocalStorage(this.localCatalogKey(this.localFolder), {
+				...snapshot, books: snapshot.books.filter(entry => entry.id !== book.id),
+			});
+			await this.storage.deleteFromLibrary(book);
+			this.setBooks(this.books.filter(entry => entry.id !== book.id));
+			this.redraw();
+			return;
+		}
+		if (!this.origin) throw new Error("Connect to the remote library before removing this book.");
+		const origin = this.origin;
+		const provider = new RemoteLibraryProvider(origin);
+		const state = await provider.readCatalog();
+		const current = state.books.find(entry => entry.id === book.id);
+		if (!current || current.availability !== "missing") throw new Error("This book is no longer marked as missing.");
+		await provider.deleteMissingBook(book.id, state.version);
+		await this.storage.deleteFromLibrary(book);
+		this.catalogIdentity = undefined;
+		await this.refreshCatalog(origin);
 	}
 
 	async createStudyNote(book: Book, title: string): Promise<TFile> {

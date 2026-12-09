@@ -30,6 +30,57 @@ func TestPausedDurationIgnoresUnavailableAndUnobservedIntervals(t *testing.T) {
 	}
 }
 
+func TestDeleteMissingBookUsesCatalogVersionAndPersists(t *testing.T) {
+	s := testLibrary(t)
+	s.indexPath = filepath.Join(t.TempDir(), "catalog.json")
+	current := index{Schema: 1, Version: "current", Books: []record{{book: book{
+		ID: firstBookID, Title: "Missing", Availability: missingStatus,
+	}}}}
+	if err := saveIndex(s.indexPath, current); err != nil {
+		t.Fatal(err)
+	}
+	s.catalog.Store(&current)
+	s.ready.Store(true)
+	handler := s.routes("https://obsidian.example")
+
+	stale := httptest.NewRecorder()
+	staleRequest := httptest.NewRequest(http.MethodDelete, "/api/v1/books/"+firstBookID, nil)
+	staleRequest.Header.Set("If-Match", "stale")
+	handler.ServeHTTP(stale, staleRequest)
+	if stale.Code != http.StatusConflict || len(s.catalog.Load().Books) != 1 {
+		t.Fatalf("stale removal should be rejected without changing the catalog: %d", stale.Code)
+	}
+
+	removed := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodDelete, "/api/v1/books/"+firstBookID, nil)
+	request.Header.Set("If-Match", current.Version)
+	handler.ServeHTTP(removed, request)
+	if removed.Code != http.StatusOK || len(s.catalog.Load().Books) != 0 {
+		t.Fatalf("missing book was not removed: status %d, catalog %+v", removed.Code, s.catalog.Load())
+	}
+	persisted, err := loadIndex(s.indexPath)
+	if err != nil || len(persisted.Books) != 0 {
+		t.Fatalf("removed book was not persisted: %+v, %v", persisted, err)
+	}
+}
+
+func TestDeleteMissingBookCannotRemoveAvailableBook(t *testing.T) {
+	s := testLibrary(t)
+	s.indexPath = filepath.Join(t.TempDir(), "catalog.json")
+	current := index{Schema: 1, Version: "current", Books: []record{{book: book{
+		ID: firstBookID, Title: "Available", Availability: availableStatus,
+	}}}}
+	s.catalog.Store(&current)
+	s.ready.Store(true)
+	request := httptest.NewRequest(http.MethodDelete, "/api/v1/books/"+firstBookID, nil)
+	request.Header.Set("If-Match", current.Version)
+	response := httptest.NewRecorder()
+	s.routes("").ServeHTTP(response, request)
+	if response.Code != http.StatusConflict || len(s.catalog.Load().Books) != 1 {
+		t.Fatalf("available book should not be removable from the missing-book endpoint: %d", response.Code)
+	}
+}
+
 func testLibrary(t *testing.T) *service {
 	t.Helper()
 	dir := t.TempDir()

@@ -66,6 +66,11 @@
 	font-weight: var(--font-normal);
 }
 
+.ol-missing-toggle[aria-pressed="true"] {
+	color: var(--text-on-accent);
+	background-color: var(--interactive-accent);
+}
+
 .ol-filters {
 	margin-top: var(--size-4-3);
 	margin-bottom: var(--size-4-3);

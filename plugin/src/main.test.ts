@@ -232,6 +232,54 @@ it("keeps a hidden remote book deleted when its etag is unchanged", async () => 
 	expect(restoreDeletedBook).not.toHaveBeenCalled();
 });
 
+it("restores a previously missing hidden book when it returns with the same etag", async () => {
+	const origin = "https://library.example";
+	const id = "12345678-1234-1234-1234-123456789abc";
+	const previous = { id, title: "Book", category: "Test", sizeBytes: 100, format: "pdf" as const,
+		readUrl: origin + "/api/v1/books/" + id + "/file", availability: "missing" as const,
+		etag: '"same"', lastModified: "2026-12-01T00:00:00Z" };
+	const next = { ...previous, availability: "available" as const };
+	const restoreDeletedBook = vi.fn().mockResolvedValue(undefined);
+	const library = new LibraryPlugin({} as never, {} as never);
+	Object.assign(library, { origin, books: [previous], catalogIdentity: { origin, version: "old" },
+		storage: { deletedBookIds: () => new Set([id]), restoreDeletedBook, reconcileReferences: vi.fn(), personals: () => new Map() } });
+	await (library as unknown as { publishRemoteCatalog(origin: string, state: { version: string; books: Book[] }, provider: RemoteLibraryProvider): Promise<void> })
+		.publishRemoteCatalog(origin, { version: "new", books: [next] }, { ownsReference: () => true } as unknown as RemoteLibraryProvider);
+	expect(restoreDeletedBook).toHaveBeenCalledExactlyOnceWith(id);
+	expect(library.books).toEqual([next]);
+});
+
+it("deletes missing remote entries with a version-conditional request", async () => {
+	requestUrl.mockResolvedValueOnce({ status: 200 });
+	const origin = "https://library.example";
+	const id = "12345678-1234-1234-1234-123456789abc";
+	await new RemoteLibraryProvider(origin).deleteMissingBook(id, "catalog-version");
+	expect(requestUrl).toHaveBeenCalledExactlyOnceWith({
+		url: origin + "/api/v1/books/" + id, method: "DELETE", headers: { "If-Match": "catalog-version" }, throw: false,
+	});
+});
+
+it("permanently removes a missing local entry while keeping its other vault state untouched", async () => {
+	const book: Book = { id: "12345678-1234-1234-1234-123456789abc", source: "local", title: "Missing",
+		category: "Test", sizeBytes: 100, format: "pdf", readUrl: "file:///books/missing.pdf", availability: "missing",
+		etag: "tag", lastModified: "2026-01-01T00:00:00Z" };
+	const key = "obsidian-library-local-catalog:/books";
+	const snapshot = { books: [book], lastSuccessfulScan: 100 };
+	const saveLocalStorage = vi.fn();
+	const deleteFromLibrary = vi.fn().mockResolvedValue(undefined);
+	const library = new LibraryPlugin({} as never, {} as never);
+	Object.assign(library, {
+		localFolder: "/books", books: [book],
+		app: { loadLocalStorage: (candidate: string) => candidate === key ? snapshot : undefined,
+			saveLocalStorage, workspace: { getLeavesOfType: () => [] } },
+		storage: { deleteFromLibrary },
+	});
+	await library.removeMissingBook(book);
+	expect(saveLocalStorage).toHaveBeenCalledExactlyOnceWith(key, { ...snapshot, books: [] });
+	expect(deleteFromLibrary).toHaveBeenCalledExactlyOnceWith(book);
+	expect(library.books).toEqual([]);
+});
+
 it("prepares the reference while checking the PDF and waits for both before opening", async () => {
 	const book = { id: "12345678-1234-1234-1234-123456789abc", readUrl: "https://library.example/book.pdf", availability: "available" };
 	const file = { path: referencePath(book.id) };
