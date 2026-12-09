@@ -1,7 +1,7 @@
 services:
   obsidian-library:
-    image: obsidian-library:local
-    build: ./server
+    image: ghcr.io/klawns/folio-shelf-server:main
+    pull_policy: always
     network_mode: host
     user: "${LIBRARY_UID:-10001}:${LIBRARY_GID:-10001}"
     group_add:
@@ -12,6 +12,12 @@ services:
     security_opt:
       - no-new-privileges:true
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://127.0.0.1:8091/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
     environment:
       LIBRARY_ROOT: /books
       LIBRARY_INDEX: /state/catalog.json

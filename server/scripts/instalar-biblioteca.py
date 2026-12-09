@@ -84,8 +84,8 @@ def install() -> int:
             with os.fdopen(os.open(staged_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w", encoding="utf-8") as staged:
                 staged.write(contents)
             config.compose(staged_path, "config", "--quiet")
-            step = "construir a imagem do servidor"
-            config.compose(staged_path, "build", "obsidian-library")
+            step = "baixar a imagem publicada do servidor"
+            config.compose(staged_path, "pull", "obsidian-library")
             step = "verificar o acesso do contêiner aos PDFs, ao marcador e ao estado"
             config.compose(staged_path, "run", "--rm", "--no-deps", "--entrypoint", "/bin/sh",
                            "obsidian-library", "-ec", "test -r /books/.obsidian-library\n"
