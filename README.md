@@ -16,7 +16,7 @@ Browse your PDF collection in Obsidian, resume reading from your last saved page
 
 ## Installation
 
-Requires Obsidian **1.8.0** or later. Install and enable [PDF++](https://github.com/RyotaUshio/obsidian-pdf-plus) under **Settings → Community plugins**, then turn on external PDF support.
+Requires Obsidian **1.13.0** or later. Install and enable [PDF++](https://github.com/RyotaUshio/obsidian-pdf-plus) under **Settings â†’ Community plugins**, then turn on external PDF support.
 
 Folio Shelf is not yet listed in the official Community Plugins directory. To install it with [BRAT](https://github.com/TfTHacker/obsidian42-brat), enable BRAT from **Community plugins**, choose **Add beta plugin** in BRAT, and enter `https://github.com/Klawns/folio-shelf`. Enable **Folio Shelf** under **Community plugins** if needed.
 
@@ -24,13 +24,13 @@ Folio Shelf is not yet listed in the official Community Plugins directory. To in
 
 1. Download `manifest.json`, `main.js`, and `styles.css` individually from [GitHub Releases](https://github.com/Klawns/folio-shelf/releases), or [build from source](docs/development.md).
 2. Copy the three files into `.obsidian/plugins/folio-shelf/` inside your vault.
-3. Reload Obsidian and enable **Folio Shelf** under **Settings → Community plugins**.
+3. Reload Obsidian and enable **Folio Shelf** under **Settings â†’ Community plugins**.
 
 ## Getting started
 
 1. Run **Folio Shelf: Open library** from the command palette or select the library icon in the ribbon.
 2. Choose **Set up library**. On desktop, select **Local folder**, enter the full path to your local or shared folder, and select **Load books**. To connect to a server from desktop or mobile, choose **Remote server**, enter its private HTTPS address, and select **Test connection**. On mobile, **Local folder (Desktop only)** is shown as a disabled option. [Server setup guide](docs/server-setup.md) / [Compatibility and validation](docs/compatibility.md)
-3. Open a book. Select **New note** to create a study note, or use **⋯ → Link folder…** to associate the book with a vault folder.
+3. Open a book. Select **New note** to create a study note, or use **â‹¯ â†’ Link folderâ€¦** to associate the book with a vault folder.
 4. Select **Refresh** after adding PDFs. Remote books appear after the server indexes them.
 
 ## Integrations
@@ -48,8 +48,9 @@ The server has no built-in authentication. Restrict access to trusted devices us
 
 ## Documentation
 
-[Server setup](docs/server-setup.md) · [Advanced configuration](docs/configuration.md) · [Compatibility](docs/compatibility.md) · [Development and contributions](docs/development.md)
+[Server setup](docs/server-setup.md) Â· [Advanced configuration](docs/configuration.md) Â· [Compatibility](docs/compatibility.md) Â· [Development and contributions](docs/development.md)
 
 ## License
 
 Distributed under the [MIT License](LICENSE).
+

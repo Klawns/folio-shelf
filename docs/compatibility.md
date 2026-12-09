@@ -1,6 +1,6 @@
 # Compatibility
 
-The [plugin manifest](../manifest.json) declares Obsidian **1.8.0** as the minimum version.
+The [plugin manifest](../manifest.json) declares Obsidian **1.13.0** as the minimum version. Settings use Obsidian's declarative settings API, introduced in Obsidian 1.13.0.
 
 | Mode | Desktop | Mobile |
 | --- | --- | --- |
@@ -32,3 +32,4 @@ For each real application test, use a test vault and record the OS, Obsidian and
 Both manifests declare `isDesktopOnly: false`. The official checklist describes conditional loading behind `Platform.isDesktopApp` for mobile-capable plugins. The submission requirements say plugins using Node.js or Electron APIs must declare `isDesktopOnly: true`. The mobile guide explains that these APIs are absent on mobile. The bundle tests verify runtime compatibility for the exercised paths. Directory acceptance of the desktop-only provider is pending confirmation from the Obsidian team. [Submission requirements](https://docs.obsidian.md/community-directory/submission-requirements-for-plugins) / [Self-critique checklist](https://docs.obsidian.md/oo/plugin) / [Mobile development](https://docs.obsidian.md/Plugins/Getting%20started/Mobile%20development)
 
 If the directory rejects conditional Node.js use, evaluate a desktop companion based on the existing Go server. It would scan local and shared folders outside Obsidian and expose a loopback HTTPS endpoint. The same plugin could keep both source options and use `requestUrl` for each. Before adopting it, validate certificate trust and PDF++ byte ranges and links on the three desktop systems, including UNC on Windows. The companion would need to reproduce existing local IDs from the device ID and canonical file URL and preserve vault reference paths and existing links when their target URLs change. A Web file picker by itself does not establish persistent access to arbitrary paths or provide the stable URLs required by the existing PDF++ flow.
+

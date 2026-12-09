@@ -721,10 +721,5 @@ class LibrarySettings extends PluginSettingTab {
 			}],
 		}];
 	}
-
-	display(): void {
-		this.containerEl.empty();
-		renderLibrarySettings(this.containerEl, this.library);
-	}
 }
 
