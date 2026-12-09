@@ -1,5 +1,5 @@
 [Unit]
-Description=Obsidian Library catalog and PDF service
+Description=Folio Shelf catalog and PDF service
 After=local-fs.target
 
 [Service]
