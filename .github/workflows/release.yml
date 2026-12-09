@@ -1,7 +1,9 @@
 name: Release Folio Shelf
 
 on:
-  workflow_dispatch:
+  push:
+    tags:
+      - '*.*.*'
 
 permissions:
   contents: read
@@ -12,7 +14,6 @@ concurrency:
 
 jobs:
   release:
-    if: github.ref == 'refs/heads/main'
     runs-on: windows-latest
     permissions:
       contents: write
@@ -23,92 +24,92 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+
       - uses: actions/setup-node@v5
         with:
           node-version: '24'
           cache: npm
           cache-dependency-path: plugin/package-lock.json
-      - name: Prepare version
-        id: prepare
+
+      - name: Validate release version
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ github.ref_name }}
+        run: |
+          version=$(node <<'NODE'
+          const assert = require('node:assert/strict');
+          const fs = require('node:fs');
+
+          const version = process.env.RELEASE_VERSION;
+          const semver = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
+          assert.match(version, semver, 'The release tag must be a plain semantic version.');
+
+          const rootManifest = JSON.parse(fs.readFileSync('manifest.json', 'utf8'));
+          const pluginManifest = JSON.parse(fs.readFileSync('plugin/manifest.json', 'utf8'));
+          const packageJson = JSON.parse(fs.readFileSync('plugin/package.json', 'utf8'));
+          const packageLock = JSON.parse(fs.readFileSync('plugin/package-lock.json', 'utf8'));
+
+          assert.equal(rootManifest.version, version, 'manifest.json version does not match the tag.');
+          assert.equal(pluginManifest.version, version, 'plugin/manifest.json version does not match the tag.');
+          assert.equal(packageJson.version, version, 'plugin/package.json version does not match the tag.');
+          assert.equal(packageLock.version, version, 'plugin/package-lock.json version does not match the tag.');
+          assert.equal(packageLock.packages[''].version, version,
+            'The root package-lock version does not match the tag.');
+          assert.deepEqual(pluginManifest, rootManifest, 'The plugin manifests must be identical.');
+
+          console.log(version);
+          NODE
+          )
+          echo "PLUGIN_VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Verify tag belongs to main
+        shell: bash
+        run: |
+          git fetch origin main --no-tags
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::The release tag must point to a commit reachable from main."
+            exit 1
+          fi
+
+      - name: Install dependencies
+        working-directory: plugin
+        run: npm ci
+
+      - name: Test
+        working-directory: plugin
+        run: npm test
+
+      - name: Build
+        working-directory: plugin
+        run: npm run build
+
+      - name: Ensure release does not already exist
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          version=$(node <<'NODE'
-          const assert = require('node:assert/strict');
-          const manifest = require('./manifest.json');
-          const pkg = require('./plugin/package.json');
-          const lock = require('./plugin/package-lock.json');
-          assert.match(manifest.version, /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/);
-          assert.deepEqual(require('./plugin/manifest.json'), manifest);
-          assert.equal(pkg.version, manifest.version);
-          assert.equal(lock.version, manifest.version);
-          assert.equal(lock.packages[''].version, manifest.version);
-          console.log(manifest.version);
-          NODE
-          )
-          latest_tag=$(git tag --list --sort=-version:refname | awk '/^[0-9]+\.[0-9]+\.[0-9]+$/ && !found { print; found=1 }')
-          if [[ -n "$latest_tag" && "$(printf '%s\n' "$latest_tag" "$version" | sort -V | tail -n 1)" != "$version" ]]; then
-            echo "::error::Commit a manifest version higher than $latest_tag on main."
+          if gh release view "$PLUGIN_VERSION" >/dev/null 2>&1; then
+            echo "::error::Release $PLUGIN_VERSION already exists."
             exit 1
           fi
-          if git show-ref --verify --quiet "refs/tags/$version"; then
-            if [[ "$(git rev-parse "$version^{commit}")" != "$GITHUB_SHA" ]]; then
-              echo "::error::Tag $version already points to another commit. Commit a new version on main."
-              exit 1
-            fi
-            if [[ "$(gh release view "$version" --json isDraft --jq .isDraft 2>/dev/null)" == false ]]; then
-              echo "Release $version already exists for this commit."
-              exit 0
-            fi
-          fi
-          echo "PLUGIN_VERSION=$version" >> "$GITHUB_ENV"
-          echo "publish=true" >> "$GITHUB_OUTPUT"
-      - name: Install dependencies
-        if: steps.prepare.outputs.publish == 'true'
-        working-directory: plugin
-        run: npm ci
-      - name: Test
-        if: steps.prepare.outputs.publish == 'true'
-        working-directory: plugin
-        run: npm test
-      - name: Build
-        if: steps.prepare.outputs.publish == 'true'
-        working-directory: plugin
-        run: npm run build
-      - name: Package
-        if: steps.prepare.outputs.publish == 'true'
-        working-directory: plugin
-        run: Compress-Archive -LiteralPath manifest.json,main.js,styles.css,../LICENSE -DestinationPath folio-shelf.zip
+
       - name: Attest release assets
-        if: steps.prepare.outputs.publish == 'true'
         uses: actions/attest@v4
         with:
           subject-path: |
             plugin/main.js
             plugin/manifest.json
             plugin/styles.css
-            plugin/folio-shelf.zip
+
       - name: Publish GitHub release
-        if: steps.prepare.outputs.publish == 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [[ "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" != "$GITHUB_SHA" ]]; then
-            echo "::error::main moved after this run started. Run the workflow again from main."
-            exit 1
-          fi
-          for delay in 10 30 60 0; do
-            if output=$(gh release create "$PLUGIN_VERSION" --target "$GITHUB_SHA" --title "$PLUGIN_VERSION" --generate-notes \
-              plugin/manifest.json plugin/main.js plugin/styles.css plugin/folio-shelf.zip 2>&1); then
-              printf '%s\n' "$output"
-              exit 0
-            fi
-            printf '%s\n' "$output" >&2
-            if [[ "$delay" == 0 ]] || ! grep -Eq 'HTTP (429|500|502|503|504)([^0-9]|$)' <<< "$output"; then
-              exit 1
-            fi
-            echo "GitHub returned a temporary error. Retrying in ${delay}s."
-            sleep "$delay"
-          done
+          gh release create "$PLUGIN_VERSION" \
+            --target "$GITHUB_SHA" \
+            --title "$PLUGIN_VERSION" \
+            --generate-notes \
+            plugin/manifest.json \
+            plugin/main.js \
+            plugin/styles.css
