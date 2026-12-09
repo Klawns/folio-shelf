@@ -3,6 +3,7 @@ import {
 	Book, LEGACY_ROOT, Progress, ROOT, endpoint,
 	bookFileName, idPattern, referencePath, studyFolder, validBooks, validProgress,
 } from "./model";
+import { StudyNoteOperations } from "./study-notes";
 
 interface Snapshot {
 	schema: 1;
@@ -37,6 +38,7 @@ export class LibraryStorage {
 	private writes = new Set<Promise<unknown>>();
 	private readonly progressPath: string;
 	private readonly deletedPath: string;
+	private readonly studyNoteOperations: StudyNoteOperations;
 
 	constructor(private app: App, root?: string, legacyLayout?: boolean) {
 		const legacy = legacyLayout ?? (root ? root === LEGACY_ROOT : ["_state", "_refs", "Notas"].some(folder =>
@@ -49,6 +51,13 @@ export class LibraryStorage {
 		this.progressPath = this.statePath + (legacy ? "/progresso/" : "/progress/");
 		this.deletedPath = this.statePath + "/deleted/";
 		this.notesPath = legacy ? LEGACY_ROOT + "/Notas/" : ROOT + "/Notes/";
+		this.studyNoteOperations = new StudyNoteOperations({
+			app,
+			ensureFolder: path => this.ensureFolder(path),
+			findBookRecord: book => this.findNote(book),
+			pdfLink: book => this.pdfLink(book),
+			write: action => this.write(action),
+		});
 	}
 
 	async pauseWrites(): Promise<void> {
@@ -367,14 +376,7 @@ export class LibraryStorage {
 	}
 
 	studyNotes(book: Book): TFile[] {
-		const record = this.findNote(book);
-		if (!record?.parent) return [];
-		const folder = record.parent.name === "Notes" ? record.parent.path
-			: record.parent.isRoot() ? "Notes" : record.parent.path + "/Notes";
-		const links = this.app.metadataCache.resolvedLinks;
-		const notes = this.app.vault.getMarkdownFiles().filter(file =>
-			file !== record && file.parent?.path === folder && links[file.path]?.[record.path]);
-		return [record, ...notes];
+		return this.studyNoteOperations.list(book);
 	}
 
 	private findNote(book: Book): TFile | undefined {
@@ -525,24 +527,7 @@ export class LibraryStorage {
 	}
 
 	createStudyNote(book: Book, ficha: TFile, title: string, templatePath: string): Promise<TFile> {
-		return this.write(() => this.createStudyNoteInternal(book, ficha, title, templatePath));
+		return this.studyNoteOperations.create(book, ficha, title, templatePath);
 	}
 
-	private async createStudyNoteInternal(book: Book, ficha: TFile, title: string, templatePath: string): Promise<TFile> {
-		const requested = title.trim().replace(/\.md$/i, "").trim();
-		if (!requested || !ficha.parent) throw new Error("Enter a note title.");
-		const name = bookFileName(requested);
-		const template = templatePath ? this.app.vault.getAbstractFileByPath(templatePath) : undefined;
-		if (templatePath && !(template instanceof TFile)) throw new Error("The study note template was not found in the vault.");
-		const body = template instanceof TFile ? await this.app.vault.read(template) : "# " + name + "\n";
-		const notes = ficha.parent.name === "Notes" ? ficha.parent.path
-			: ficha.parent.isRoot() ? "Notes" : ficha.parent.path + "/Notes";
-		await this.ensureFolder(notes);
-		const directory = notes + "/";
-		const link = this.app.fileManager.generateMarkdownLink(ficha, directory + name + ".md", undefined, "Book record");
-		const path = directory + name + ".md";
-		if (this.app.vault.getAbstractFileByPath(path)) throw new Error("A note with that name already exists in the folder.");
-		return this.app.vault.create(path, body.trimEnd() + "\n\n"
-			+ link + " · " + this.pdfLink(book) + "\n");
-	}
 }

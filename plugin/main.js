@@ -133,7 +133,7 @@ async function identifyPDFs(pdfs, history, deviceId) {
   return { books, records };
 }
 async function scanLocalFolder(input) {
-  if (!import_obsidian6.Platform.isDesktopApp) throw new Error("Local folders are available on desktop.");
+  if (!import_obsidian7.Platform.isDesktopApp) throw new Error("Local folders are available on desktop.");
   const fs = require("node:fs/promises");
   const path = require("node:path");
   const { pathToFileURL } = require("node:url");
@@ -191,7 +191,7 @@ function localPDFPath(url) {
   return "\\\\" + parts.join("\\");
 }
 async function checkLocalPDF(url) {
-  if (!import_obsidian6.Platform.isDesktopApp) throw new Error("Local folders are available on desktop.");
+  if (!import_obsidian7.Platform.isDesktopApp) throw new Error("Local folders are available on desktop.");
   const { stat } = require("node:fs/promises");
   try {
     const path = localPDFPath(url);
@@ -200,10 +200,10 @@ async function checkLocalPDF(url) {
   }
   throw new Error("Could not find this PDF. Check the folder and refresh the library.");
 }
-var import_obsidian6, LocalLibraryProvider;
+var import_obsidian7, LocalLibraryProvider;
 var init_local = __esm({
   "local-typescript:src/local.ts"() {
-    import_obsidian6 = require("obsidian");
+    import_obsidian7 = require("obsidian");
     init_model();
     LocalLibraryProvider = class {
       constructor(folder, deviceId, loadIdentities) {
@@ -248,15 +248,61 @@ __export(main_exports, {
   default: () => LibraryPlugin
 });
 module.exports = __toCommonJS(main_exports);
-var import_obsidian7 = require("obsidian");
+var import_obsidian8 = require("obsidian");
 
 // local-typescript:src/migration.ts
-var import_obsidian2 = require("obsidian");
+var import_obsidian3 = require("obsidian");
 init_model();
 
 // local-typescript:src/storage.ts
+var import_obsidian2 = require("obsidian");
+init_model();
+
+// local-typescript:src/study-notes.ts
 var import_obsidian = require("obsidian");
 init_model();
+var markdownExtension = ".md";
+var notesFolderName = "Notes";
+var bookRecordLabel = "Book record";
+var noteSeparator = " \xB7 ";
+var StudyNoteOperations = class {
+  constructor(dependencies) {
+    this.dependencies = dependencies;
+  }
+  list(book) {
+    const record = this.dependencies.findBookRecord(book);
+    if (!record?.parent) return [];
+    const folder = record.parent.name === notesFolderName ? record.parent.path : record.parent.isRoot() ? notesFolderName : record.parent.path + "/" + notesFolderName;
+    const links = this.dependencies.app.metadataCache.resolvedLinks;
+    const notes = this.dependencies.app.vault.getMarkdownFiles().filter((file) => file !== record && file.parent?.path === folder && links[file.path]?.[record.path]);
+    return [record, ...notes];
+  }
+  create(book, record, title, templatePath) {
+    return this.dependencies.write(() => this.createInternal(book, record, title, templatePath));
+  }
+  async createInternal(book, record, title, templatePath) {
+    const requested = title.trim().replace(new RegExp(`${markdownExtension}$`, "i"), "").trim();
+    if (!requested || !record.parent) throw new Error("Enter a note title.");
+    const name = bookFileName(requested);
+    const template = templatePath ? this.dependencies.app.vault.getAbstractFileByPath(templatePath) : void 0;
+    if (templatePath && !(template instanceof import_obsidian.TFile)) throw new Error("The study note template was not found in the vault.");
+    const body = template instanceof import_obsidian.TFile ? await this.dependencies.app.vault.read(template) : "# " + name + "\n";
+    const notes = record.parent.name === notesFolderName ? record.parent.path : record.parent.isRoot() ? notesFolderName : record.parent.path + "/" + notesFolderName;
+    await this.dependencies.ensureFolder(notes);
+    const directory = notes + "/";
+    const link = this.dependencies.app.fileManager.generateMarkdownLink(
+      record,
+      directory + name + markdownExtension,
+      void 0,
+      bookRecordLabel
+    );
+    const path = directory + name + markdownExtension;
+    if (this.dependencies.app.vault.getAbstractFileByPath(path)) throw new Error("A note with that name already exists in the folder.");
+    return this.dependencies.app.vault.create(path, body.trimEnd() + "\n\n" + link + noteSeparator + this.dependencies.pdfLink(book) + "\n");
+  }
+};
+
+// local-typescript:src/storage.ts
 var LibraryStorage = class {
   constructor(app, root, legacyLayout) {
     this.app = app;
@@ -274,7 +320,8 @@ var LibraryStorage = class {
     __publicField(this, "writes", /* @__PURE__ */ new Set());
     __publicField(this, "progressPath");
     __publicField(this, "deletedPath");
-    const legacy = legacyLayout ?? (root ? root === LEGACY_ROOT : ["_state", "_refs", "Notas"].some((folder) => app.vault.getAbstractFileByPath(LEGACY_ROOT + "/" + folder) instanceof import_obsidian.TFolder));
+    __publicField(this, "studyNoteOperations");
+    const legacy = legacyLayout ?? (root ? root === LEGACY_ROOT : ["_state", "_refs", "Notas"].some((folder) => app.vault.getAbstractFileByPath(LEGACY_ROOT + "/" + folder) instanceof import_obsidian2.TFolder));
     this.legacy = legacy;
     this.root = root ?? (legacy ? LEGACY_ROOT : ROOT);
     this.statePath = this.root + "/_state";
@@ -283,6 +330,13 @@ var LibraryStorage = class {
     this.progressPath = this.statePath + (legacy ? "/progresso/" : "/progress/");
     this.deletedPath = this.statePath + "/deleted/";
     this.notesPath = legacy ? LEGACY_ROOT + "/Notas/" : ROOT + "/Notes/";
+    this.studyNoteOperations = new StudyNoteOperations({
+      app,
+      ensureFolder: (path) => this.ensureFolder(path),
+      findBookRecord: (book) => this.findNote(book),
+      pdfLink: (book) => this.pdfLink(book),
+      write: (action) => this.write(action)
+    });
   }
   async pauseWrites() {
     this.paused = true;
@@ -304,7 +358,7 @@ var LibraryStorage = class {
     return path.startsWith(this.deletedPath) && path.endsWith(".md") && idPattern.test(path.slice(this.deletedPath.length, -3));
   }
   isHidden(id) {
-    return this.app.vault.getAbstractFileByPath(this.deletedPath + id + ".md") instanceof import_obsidian.TFile;
+    return this.app.vault.getAbstractFileByPath(this.deletedPath + id + ".md") instanceof import_obsidian2.TFile;
   }
   deletedBookIds() {
     return new Set(this.app.vault.getMarkdownFiles().filter((file) => file.path === this.deletedPath + file.basename + ".md" && idPattern.test(file.basename)).map((file) => file.basename));
@@ -341,10 +395,10 @@ var LibraryStorage = class {
       });
       await Promise.allSettled(pending.map(([, task]) => task));
       const folder = this.app.vault.getAbstractFileByPath(this.root + "/_refs");
-      if (!(folder instanceof import_obsidian.TFolder)) return;
+      if (!(folder instanceof import_obsidian2.TFolder)) return;
       let failed = false;
       for (const file of [...folder.children]) {
-        if (!(file instanceof import_obsidian.TFile) || !idPattern.test(file.basename) || file.path !== this.referencePath(file.basename) || !shouldRemove(file.basename)) continue;
+        if (!(file instanceof import_obsidian2.TFile) || !idPattern.test(file.basename) || file.path !== this.referencePath(file.basename) || !shouldRemove(file.basename)) continue;
         try {
           await this.pendingRefs.get(file.path)?.catch(() => void 0);
           if (this.app.vault.getAbstractFileByPath(file.path) !== file || file.stat.size > 300) continue;
@@ -363,20 +417,20 @@ var LibraryStorage = class {
     return cleanup;
   }
   async ensureFolder(path) {
-    if (!path || this.app.vault.getAbstractFileByPath(path) instanceof import_obsidian.TFolder) return;
+    if (!path || this.app.vault.getAbstractFileByPath(path) instanceof import_obsidian2.TFolder) return;
     await this.ensureFolder(path.slice(0, Math.max(0, path.lastIndexOf("/"))));
     try {
       await this.app.vault.createFolder(path);
     } catch (error) {
-      if (!(this.app.vault.getAbstractFileByPath(path) instanceof import_obsidian.TFolder)) throw error;
+      if (!(this.app.vault.getAbstractFileByPath(path) instanceof import_obsidian2.TFolder)) throw error;
     }
   }
   async metadata(path) {
     const file = this.app.vault.getAbstractFileByPath(path);
-    if (!(file instanceof import_obsidian.TFile)) return;
+    if (!(file instanceof import_obsidian2.TFile)) return;
     const contents = await this.app.vault.read(file);
     const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(contents);
-    if (match) return (0, import_obsidian.parseYaml)(match[1]);
+    if (match) return (0, import_obsidian2.parseYaml)(match[1]);
   }
   async snapshot() {
     const state = await this.metadata(this.snapshotPath);
@@ -396,14 +450,14 @@ var LibraryStorage = class {
     const contents = "---\nschema: 1\norigin: " + JSON.stringify(state.origin) + "\nversion: " + JSON.stringify(state.version) + "\ncatalog: " + JSON.stringify(JSON.stringify(state.books)) + "\n---\n";
     await this.ensureFolder(this.snapshotPath.slice(0, this.snapshotPath.lastIndexOf("/")));
     const existing = this.app.vault.getAbstractFileByPath(this.snapshotPath);
-    if (existing instanceof import_obsidian.TFile) {
+    if (existing instanceof import_obsidian2.TFile) {
       await this.app.vault.process(existing, (current) => current === contents ? current : contents);
     } else {
       try {
         await this.app.vault.create(this.snapshotPath, contents);
       } catch (error) {
         const synced = this.app.vault.getAbstractFileByPath(this.snapshotPath);
-        if (!(synced instanceof import_obsidian.TFile)) throw error;
+        if (!(synced instanceof import_obsidian2.TFile)) throw error;
       }
     }
   }
@@ -437,10 +491,10 @@ var LibraryStorage = class {
         file = await this.app.vault.create(path, "---\nbookId: " + book.id + "\n---\n");
       } catch (error) {
         file = this.app.vault.getAbstractFileByPath(path);
-        if (!(file instanceof import_obsidian.TFile)) throw error;
+        if (!(file instanceof import_obsidian2.TFile)) throw error;
       }
     }
-    if (!(file instanceof import_obsidian.TFile)) throw new Error("The metadata path is occupied.");
+    if (!(file instanceof import_obsidian2.TFile)) throw new Error("The metadata path is occupied.");
     await this.app.fileManager.processFrontMatter(file, (data) => {
       data.bookId = book.id;
       for (const [key, value] of Object.entries(values)) data[key] = value || null;
@@ -486,7 +540,7 @@ var LibraryStorage = class {
           try {
             await this.pendingRefs.get(path);
             const file = this.app.vault.getAbstractFileByPath(path);
-            if (!(file instanceof import_obsidian.TFile) || file.stat.size > 300) continue;
+            if (!(file instanceof import_obsidian2.TFile) || file.stat.size > 300) continue;
             await this.ensureReferenceInternal(book, path, previous, file);
           } catch {
             failed = true;
@@ -522,10 +576,10 @@ var LibraryStorage = class {
         return await this.app.vault.createBinary(path, contents.buffer);
       } catch (error) {
         file = this.app.vault.getAbstractFileByPath(path);
-        if (!(file instanceof import_obsidian.TFile)) throw error;
+        if (!(file instanceof import_obsidian2.TFile)) throw error;
       }
     }
-    if (!(file instanceof import_obsidian.TFile) || file.stat.size > 300) {
+    if (!(file instanceof import_obsidian2.TFile) || file.stat.size > 300) {
       throw new Error("Another file occupies the reference path.");
     }
     const modified = file.stat.mtime;
@@ -561,12 +615,7 @@ var LibraryStorage = class {
     return task;
   }
   studyNotes(book) {
-    const record = this.findNote(book);
-    if (!record?.parent) return [];
-    const folder = record.parent.name === "Notes" ? record.parent.path : record.parent.isRoot() ? "Notes" : record.parent.path + "/Notes";
-    const links = this.app.metadataCache.resolvedLinks;
-    const notes = this.app.vault.getMarkdownFiles().filter((file) => file !== record && file.parent?.path === folder && links[file.path]?.[record.path]);
-    return [record, ...notes];
+    return this.studyNoteOperations.list(book);
   }
   findNote(book) {
     const files = this.app.vault.getMarkdownFiles().filter((file) => !file.path.startsWith(this.statePath + "/"));
@@ -615,7 +664,7 @@ var LibraryStorage = class {
     const existing = this.findNote(book) ?? await this.recordInFolder(book, notes, fileName) ?? await this.movedRecordInFolder(book, notes) ?? (values?.organized ? await this.recordInFolder(book, values.folder + "/Notes", fileName) : void 0) ?? (values?.folder ? await this.recordInFolder(book, values.folder, fileName) : void 0);
     await this.ensureFolder(folder);
     const occupied = this.app.vault.getAbstractFileByPath(files + "/" + fileName + ".pdf");
-    const alreadyLinked = occupied instanceof import_obsidian.TFile && occupied.stat.size <= 300 && new TextDecoder().decode(await this.app.vault.readBinary(occupied)) === book.readUrl;
+    const alreadyLinked = occupied instanceof import_obsidian2.TFile && occupied.stat.size <= 300 && new TextDecoder().decode(await this.app.vault.readBinary(occupied)) === book.readUrl;
     if (occupied && !alreadyLinked && this.folderReference(values) !== occupied.path) {
       fileName = bookFileName(fileName.slice(0, 72) + " (" + book.id.slice(0, 8) + ")");
     }
@@ -630,7 +679,7 @@ var LibraryStorage = class {
       if (this.app.vault.getAbstractFileByPath(noteTarget)) throw new Error("A note with that name already exists in the folder.");
     }
     const old = previousReference ? this.app.vault.getAbstractFileByPath(previousReference) : void 0;
-    if (values?.folder === folder && !values.organized && old instanceof import_obsidian.TFile && old.stat.size <= 300 && !this.app.vault.getAbstractFileByPath(targetReference) && new TextDecoder().decode(await this.app.vault.readBinary(old)) === book.readUrl) {
+    if (values?.folder === folder && !values.organized && old instanceof import_obsidian2.TFile && old.stat.size <= 300 && !this.app.vault.getAbstractFileByPath(targetReference) && new TextDecoder().decode(await this.app.vault.readBinary(old)) === book.readUrl) {
       await this.ensureFolder(files);
       await this.app.fileManager.renameFile(old, targetReference);
     }
@@ -642,16 +691,16 @@ var LibraryStorage = class {
   }
   async noteAt(path, book) {
     const file = this.app.vault.getAbstractFileByPath(path);
-    if (!(file instanceof import_obsidian.TFile)) return;
+    if (!(file instanceof import_obsidian2.TFile)) return;
     const data = await this.metadata(path);
     if (this.isBookRecord(data, book, path) || data?.bookId === book.id && data?.refPath === this.referencePath(book.id)) return file;
   }
   async movedRecordInFolder(book, folder) {
     const directory = this.app.vault.getAbstractFileByPath(folder);
-    if (!(directory instanceof import_obsidian.TFolder)) return;
+    if (!(directory instanceof import_obsidian2.TFolder)) return;
     let found;
     for (const file of directory.children) {
-      if (!(file instanceof import_obsidian.TFile) || !file.path.endsWith(".md")) continue;
+      if (!(file instanceof import_obsidian2.TFile) || !file.path.endsWith(".md")) continue;
       const record = await this.noteAt(file.path, book);
       if (!record) continue;
       if (found) throw new Error("More than one book record was found in the destination folder.");
@@ -697,22 +746,7 @@ var LibraryStorage = class {
     }
   }
   createStudyNote(book, ficha, title, templatePath) {
-    return this.write(() => this.createStudyNoteInternal(book, ficha, title, templatePath));
-  }
-  async createStudyNoteInternal(book, ficha, title, templatePath) {
-    const requested = title.trim().replace(/\.md$/i, "").trim();
-    if (!requested || !ficha.parent) throw new Error("Enter a note title.");
-    const name = bookFileName(requested);
-    const template = templatePath ? this.app.vault.getAbstractFileByPath(templatePath) : void 0;
-    if (templatePath && !(template instanceof import_obsidian.TFile)) throw new Error("The study note template was not found in the vault.");
-    const body = template instanceof import_obsidian.TFile ? await this.app.vault.read(template) : "# " + name + "\n";
-    const notes = ficha.parent.name === "Notes" ? ficha.parent.path : ficha.parent.isRoot() ? "Notes" : ficha.parent.path + "/Notes";
-    await this.ensureFolder(notes);
-    const directory = notes + "/";
-    const link = this.app.fileManager.generateMarkdownLink(ficha, directory + name + ".md", void 0, "Book record");
-    const path = directory + name + ".md";
-    if (this.app.vault.getAbstractFileByPath(path)) throw new Error("A note with that name already exists in the folder.");
-    return this.app.vault.create(path, body.trimEnd() + "\n\n" + link + " \xB7 " + this.pdfLink(book) + "\n");
+    return this.studyNoteOperations.create(book, ficha, title, templatePath);
   }
 };
 
@@ -736,8 +770,8 @@ function conflict(path) {
 }
 function entries(folder, root = folder.path) {
   return folder.children.flatMap((child) => [
-    child.path.slice(root.length + 1) + (child instanceof import_obsidian2.TFolder ? "/" : ""),
-    ...child instanceof import_obsidian2.TFolder ? entries(child, root) : []
+    child.path.slice(root.length + 1) + (child instanceof import_obsidian3.TFolder ? "/" : ""),
+    ...child instanceof import_obsidian3.TFolder ? entries(child, root) : []
   ]).sort();
 }
 async function planMigration(storage, app, input) {
@@ -749,16 +783,16 @@ async function planMigration(storage, app, input) {
   for (const name of folders) {
     const destination = to + "/" + name;
     if (await app.vault.adapter.exists(destination, false)) {
-      if (!(app.vault.getAbstractFileByPath(destination) instanceof import_obsidian2.TFolder)) throw conflict(destination);
+      if (!(app.vault.getAbstractFileByPath(destination) instanceof import_obsidian3.TFolder)) throw conflict(destination);
       occupied ?? (occupied = destination);
     }
     const source = storage.root + "/" + name;
     const file = app.vault.getAbstractFileByPath(source);
-    if (!(file instanceof import_obsidian2.TFolder) && (file || await app.vault.adapter.exists(source, false))) throw conflict(source);
-    moves[name] = file instanceof import_obsidian2.TFolder ? { phase: "pending", entries: entries(file) } : { phase: "absent", entries: [] };
+    if (!(file instanceof import_obsidian3.TFolder) && (file || await app.vault.adapter.exists(source, false))) throw conflict(source);
+    moves[name] = file instanceof import_obsidian3.TFolder ? { phase: "pending", entries: entries(file) } : { phase: "absent", entries: [] };
   }
   for (let path = to; path; path = path.slice(0, Math.max(0, path.lastIndexOf("/")))) {
-    if (!(app.vault.getAbstractFileByPath(path) instanceof import_obsidian2.TFolder) && await app.vault.adapter.exists(path, false)) {
+    if (!(app.vault.getAbstractFileByPath(path) instanceof import_obsidian3.TFolder) && await app.vault.adapter.exists(path, false)) {
       throw conflict(path);
     }
   }
@@ -798,7 +832,7 @@ async function moveLibraryData(app, storage, migration) {
       if (targetExists) throw conflict(destination);
       continue;
     }
-    if (step.phase !== "done" && old instanceof import_obsidian2.TFolder) {
+    if (step.phase !== "done" && old instanceof import_obsidian3.TFolder) {
       if (targetExists) throw conflict(destination);
       if (step.phase === "pending") step.entries = entries(old);
       step.phase = "moving";
@@ -814,7 +848,7 @@ async function moveLibraryData(app, storage, migration) {
       throw conflict(source);
     }
     const target = app.vault.getAbstractFileByPath(destination);
-    if (!(target instanceof import_obsidian2.TFolder) || JSON.stringify(entries(target)) !== JSON.stringify(step.entries)) {
+    if (!(target instanceof import_obsidian3.TFolder) || JSON.stringify(entries(target)) !== JSON.stringify(step.entries)) {
       throw conflict(destination);
     }
     step.phase = "done";
@@ -835,7 +869,7 @@ async function updateReferences(app, from, to) {
     );
     const header = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(original);
     if (header?.[1].includes(prefix) && /^refPath\s*:/m.test(header[1])) {
-      const ref = (0, import_obsidian2.parseYaml)(header[1])?.refPath;
+      const ref = (0, import_obsidian3.parseYaml)(header[1])?.refPath;
       if (typeof ref === "string" && ref.startsWith(prefix) && ref.endsWith(".pdf") && idPattern.test(ref.slice(prefix.length, -4))) {
         await app.fileManager.processFrontMatter(file, (data) => {
           if (data.refPath === ref) data.refPath = newPrefix + ref.slice(prefix.length);
@@ -850,7 +884,7 @@ async function updateReferences(app, from, to) {
 init_model();
 
 // local-typescript:src/remote.ts
-var import_obsidian3 = require("obsidian");
+var import_obsidian4 = require("obsidian");
 init_model();
 var CatalogPendingError = class extends Error {
 };
@@ -859,7 +893,7 @@ var MAX_CATALOG_BOOKS = 5e4;
 var CATALOG_TIMEOUT_MS = 6e4;
 async function requestServer(origin, path) {
   try {
-    return await (0, import_obsidian3.requestUrl)({ url: origin + path, throw: false });
+    return await (0, import_obsidian4.requestUrl)({ url: origin + path, throw: false });
   } catch {
     throw new Error(`Could not reach the library server. Open ${origin}/health on this device and check access to the private network and whether the device trusts the HTTPS certificate.`);
   }
@@ -909,7 +943,7 @@ async function fetchCatalog(origin, request) {
   throw new Error("Could not fetch a consistent catalog version.");
 }
 async function checkPDF(url) {
-  const response = await (0, import_obsidian3.requestUrl)({ url, method: "HEAD", throw: false });
+  const response = await (0, import_obsidian4.requestUrl)({ url, method: "HEAD", throw: false });
   if (response.status === 404) throw new Error("Book not found on the server.");
   if (response.status === 415) throw new Error("The file is incompatible with the PDF reader.");
   if (response.status === 401 || response.status === 403) throw new Error("PDF access is unavailable on this network.");
@@ -957,15 +991,15 @@ var RemoteLibraryProvider = class {
 };
 
 // local-typescript:src/view.ts
-var import_obsidian5 = require("obsidian");
+var import_obsidian6 = require("obsidian");
 init_model();
 
 // local-typescript:src/settings.ts
-var import_obsidian4 = require("obsidian");
+var import_obsidian5 = require("obsidian");
 init_model();
 var collator = new Intl.Collator("en", { sensitivity: "base", numeric: true });
 function showChoiceMenu(button, options, value, select, left = false) {
-  const menu = new import_obsidian4.Menu();
+  const menu = new import_obsidian5.Menu();
   for (const [key, label] of options) {
     menu.addItem((item) => item.setTitle(label).setChecked(key === value).onClick(() => select(key)));
   }
@@ -976,14 +1010,14 @@ function showChoiceMenu(button, options, value, select, left = false) {
 }
 function addSourceIcon(parent, icon, cls) {
   const el = parent.createSpan({ cls, attr: { "aria-hidden": "true" } });
-  (0, import_obsidian4.setIcon)(el, icon);
+  (0, import_obsidian5.setIcon)(el, icon);
   return el;
 }
 function settingsGroup(parent, title, icon) {
   const section = parent.createEl("section", { cls: "ol-settings-section" });
   if (title && icon) {
     const heading = section.createEl("h3");
-    (0, import_obsidian4.setIcon)(heading.createSpan({ attr: { "aria-hidden": "true" } }), icon);
+    (0, import_obsidian5.setIcon)(heading.createSpan({ attr: { "aria-hidden": "true" } }), icon);
     heading.createSpan({ text: title });
   }
   return section.createDiv("ol-settings-group");
@@ -992,14 +1026,14 @@ function renderLibrarySourceSettings(container, plugin, onSuccess) {
   const source = settingsGroup(container, onSuccess ? void 0 : "Library source", "server");
   let localPath = plugin.localFolder;
   let serverAddress = plugin.origin;
-  let sourceType = localPath && import_obsidian4.Platform.isDesktopApp ? "local" : serverAddress ? "server" : "";
-  const location = new import_obsidian4.Setting(source).setName("Storage location");
+  let sourceType = localPath && import_obsidian5.Platform.isDesktopApp ? "local" : serverAddress ? "server" : "";
+  const location = new import_obsidian5.Setting(source).setName("Storage location");
   location.settingEl.addClass("ol-storage-location");
   const fields = source.createDiv("ol-source-fields ol-settings-divider");
   let setSourceDisabled = () => {
   };
   const options = [
-    ["local", import_obsidian4.Platform.isDesktopApp ? "Local folder" : "Local folder (Desktop only)"],
+    ["local", import_obsidian5.Platform.isDesktopApp ? "Local folder" : "Local folder (Desktop only)"],
     ["server", "Remote server"]
   ];
   const sourceIcon = () => sourceType === "local" ? "folder" : "server";
@@ -1008,11 +1042,11 @@ function renderLibrarySourceSettings(container, plugin, onSuccess) {
     renderSource();
   };
   const renderSource = () => {
-    location.setDesc(sourceType === "local" ? "Read PDFs from a local or shared folder this computer can access." : sourceType === "server" || import_obsidian4.Platform.isMobile ? "Connect to your library over private HTTPS." : "Choose a local folder or connect to a remote server.");
+    location.setDesc(sourceType === "local" ? "Read PDFs from a local or shared folder this computer can access." : sourceType === "server" || import_obsidian5.Platform.isMobile ? "Connect to your library over private HTTPS." : "Choose a local folder or connect to a remote server.");
     fields.empty();
     if (!sourceType) return;
     const local = sourceType === "local";
-    const row = new import_obsidian4.Setting(fields).setName(local ? "PDF folder" : "Server address").setDesc(local ? "Enter an absolute path, such as C:\\Books or \\\\files.home\\shares\\books." : "Enter the private HTTPS address of your library server.");
+    const row = new import_obsidian5.Setting(fields).setName(local ? "PDF folder" : "Server address").setDesc(local ? "Enter an absolute path, such as C:\\Books or \\\\files.home\\shares\\books." : "Enter the private HTTPS address of your library server.");
     row.settingEl.addClass("ol-source-setting");
     row.addText((input) => {
       if (onSuccess) {
@@ -1034,14 +1068,14 @@ function renderLibrarySourceSettings(container, plugin, onSuccess) {
         status.dataset.state = state;
         actions.dataset.state = state;
         if (statusIcon && statusTitle && statusDetail) {
-          (0, import_obsidian4.setIcon)(statusIcon, icon);
+          (0, import_obsidian5.setIcon)(statusIcon, icon);
           statusTitle.setText(message);
           statusDetail.setText(detail);
         } else status.setText(message);
       };
       const serverOrigin = (value) => {
         if (/^(?:smb:\/\/|\\\\|\/\/)/i.test(value.trim())) {
-          throw new Error(import_obsidian4.Platform.isMobile ? "Your Linux server needs access to the shared folder. Enter the server's private HTTPS address here." : "Choose Local folder to use this shared folder directly, or enter your server's private HTTPS address.");
+          throw new Error(import_obsidian5.Platform.isMobile ? "Your Linux server needs access to the shared folder. Enter the server's private HTTPS address here." : "Choose Local folder to use this shared folder directly, or enter your server's private HTTPS address.");
         }
         try {
           return endpoint(value);
@@ -1107,7 +1141,7 @@ function renderLibrarySourceSettings(container, plugin, onSuccess) {
     if (!local) {
       const guide = fields.createEl("details", { cls: "ol-server-guide" });
       const summary = guide.createEl("summary");
-      for (const icon of onSuccess ? ["book-open"] : ["chevron-right", "chevron-down"]) (0, import_obsidian4.setIcon)(summary.createSpan({ cls: "ol-guide-" + icon, attr: { "aria-hidden": "true" } }), icon);
+      for (const icon of onSuccess ? ["book-open"] : ["chevron-right", "chevron-down"]) (0, import_obsidian5.setIcon)(summary.createSpan({ cls: "ol-guide-" + icon, attr: { "aria-hidden": "true" } }), icon);
       summary.createSpan({ text: "Server setup guide" });
       if (onSuccess) addSourceIcon(summary, "chevron-right", "ol-source-chevron");
       const steps = guide.createEl("ol");
@@ -1117,7 +1151,7 @@ function renderLibrarySourceSettings(container, plugin, onSuccess) {
       guide.createEl("a", { text: "Read the full server setup guide", href: "https://github.com/Klawns/folio-shelf/blob/main/docs/server-setup.md" });
     }
   };
-  if (import_obsidian4.Platform.isDesktopApp) {
+  if (import_obsidian5.Platform.isDesktopApp) {
     const button = location.controlEl.createEl("button", { cls: onSuccess ? "ol-source-select" : "ol-filter-button", attr: { type: "button", "aria-haspopup": "menu", "aria-expanded": "false" } });
     const icon = onSuccess ? addSourceIcon(button, sourceIcon(), "ol-source-field-icon") : void 0;
     const label = button.createSpan();
@@ -1126,7 +1160,7 @@ function renderLibrarySourceSettings(container, plugin, onSuccess) {
       const text = options.find(([value]) => value === sourceType)?.[1] ?? "Choose a source";
       label.setText(text);
       button.setAttribute("aria-label", "Storage location: " + text);
-      if (icon) (0, import_obsidian4.setIcon)(icon, sourceIcon());
+      if (icon) (0, import_obsidian5.setIcon)(icon, sourceIcon());
     };
     updateButton();
     button.addEventListener("click", () => showChoiceMenu(button, options, sourceType, (value) => {
@@ -1151,7 +1185,7 @@ function renderLibrarySourceSettings(container, plugin, onSuccess) {
       selector.onChange((value) => {
         if (value === "server") {
           changeSource(value);
-          if (icon) (0, import_obsidian4.setIcon)(icon, sourceIcon());
+          if (icon) (0, import_obsidian5.setIcon)(icon, sourceIcon());
         }
       });
       setSourceDisabled = (disabled) => {
@@ -1165,7 +1199,7 @@ function renderLibrarySourceSettings(container, plugin, onSuccess) {
 // local-typescript:src/view.ts
 var VIEW = "folio-shelf";
 var DETAILS_VIEW = "folio-shelf-details";
-var BookDetailsView = class extends import_obsidian5.ItemView {
+var BookDetailsView = class extends import_obsidian6.ItemView {
   getViewType() {
     return DETAILS_VIEW;
   }
@@ -1181,7 +1215,7 @@ var BookDetailsView = class extends import_obsidian5.ItemView {
   }
 };
 function showChoiceMenu2(button, options, value, select, left = false) {
-  const menu = new import_obsidian5.Menu();
+  const menu = new import_obsidian6.Menu();
   for (const [key, label] of options) {
     menu.addItem((item) => item.setTitle(label).setChecked(key === value).onClick(() => select(key)));
   }
@@ -1196,7 +1230,7 @@ var STATUSES = [["", "All statuses"], ["reading", "Reading"], ["new", "Unread"],
 var SORTS = [["title", "Title"], ["author", "Author"], ["reading", "Last read"], ["added", "Recently added"]];
 var collator2 = new Intl.Collator("en", { sensitivity: "base", numeric: true });
 var normalize = (value) => value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase("en");
-var LibraryView = class extends import_obsidian5.ItemView {
+var LibraryView = class extends import_obsidian6.ItemView {
   constructor(leaf, plugin) {
     super(leaf);
     this.plugin = plugin;
@@ -1262,7 +1296,7 @@ var LibraryView = class extends import_obsidian5.ItemView {
       this.query = search.value;
       this.reset();
     });
-    const filterModal = import_obsidian5.Platform.isMobile ? new import_obsidian5.Modal(this.app) : void 0;
+    const filterModal = import_obsidian6.Platform.isMobile ? new import_obsidian6.Modal(this.app) : void 0;
     filterModal?.setTitle("Filter and sort");
     if (filterModal) this.iconButton(toolbar, "Filter and sort", "list-filter", () => filterModal.open());
     const filters = (filterModal?.contentEl ?? toolbar).createDiv("ol-toolbar ol-filter-controls");
@@ -1306,7 +1340,7 @@ var LibraryView = class extends import_obsidian5.ItemView {
       change(value2);
       this.reset();
     };
-    if (import_obsidian5.Platform.isMobile) {
+    if (import_obsidian6.Platform.isMobile) {
       const select = parent.createEl("select", { attr: { "aria-label": name } });
       select.addEventListener("change", () => selectValue(select.value));
       return (options2, value2) => {
@@ -1322,7 +1356,7 @@ var LibraryView = class extends import_obsidian5.ItemView {
     button.setAttribute("aria-haspopup", "menu");
     button.setAttribute("aria-expanded", "false");
     const label = button.createSpan();
-    (0, import_obsidian5.setIcon)(button.createSpan({ attr: { "aria-hidden": "true" } }), "chevron-down");
+    (0, import_obsidian6.setIcon)(button.createSpan({ attr: { "aria-hidden": "true" } }), "chevron-down");
     return (nextOptions, nextValue) => {
       options = nextOptions;
       value = nextValue;
@@ -1424,13 +1458,13 @@ var LibraryView = class extends import_obsidian5.ItemView {
       const item = this.button(shelf, "", () => this.continue(book));
       item.addClass("ol-resume-book");
       item.setAttribute("aria-label", label);
-      (0, import_obsidian5.setTooltip)(item, label);
+      (0, import_obsidian6.setTooltip)(item, label);
       this.renderCover(item, book);
       const info = item.createSpan({ cls: "ol-resume-info" });
       info.createSpan({ text: title, cls: "ol-card-title" });
       if (this.plugin.appearance?.showProgress !== false) this.renderProgress(info, book);
       const action = item.createSpan({ cls: "ol-resume-action", attr: { "aria-hidden": "true" } });
-      (0, import_obsidian5.setIcon)(action, current ? "play" : "book-open");
+      (0, import_obsidian6.setIcon)(action, current ? "play" : "book-open");
     }
   }
   draw() {
@@ -1514,12 +1548,12 @@ var LibraryView = class extends import_obsidian5.ItemView {
     this.bookMenu(book).showAtPosition({ x: position.left, y: position.bottom });
   }
   bookMenu(book) {
-    const options = new import_obsidian5.Menu();
+    const options = new import_obsidian6.Menu();
     const add = (label, icon, action) => options.addItem((item) => item.setTitle(label).setIcon(icon).onClick(() => void this.plugin.run(async () => action())));
     const { current: progress, conflict: conflict2 } = this.progressFor(book);
     if (book.availability === "available") {
       add("Open book", "book-open", () => this.continue(book));
-      if (!import_obsidian5.Platform.isMobile) add("Open to the side", "columns-2", () => this.continue(book, true));
+      if (!import_obsidian6.Platform.isMobile) add("Open to the side", "columns-2", () => this.continue(book, true));
       if ((progress?.page ?? 1) > 1) add("Open at first page", "file-text", () => this.plugin.openBook(book));
       add("Copy PDF link", "link", () => this.plugin.copyLink(book));
     }
@@ -1552,10 +1586,10 @@ var LibraryView = class extends import_obsidian5.ItemView {
     return readingProgress(this.plugin.storage.progress().get(book.id) ?? [], book.pageCount);
   }
   resetProgressDialog(book, progress) {
-    const modal = new import_obsidian5.Modal(this.app);
+    const modal = new import_obsidian6.Modal(this.app);
     modal.setTitle("Reset reading progress?");
     modal.contentEl.createEl("p", { text: this.title(book) + " will return to page 1." });
-    new import_obsidian5.Setting(modal.contentEl).addButton((button) => button.setButtonText("Cancel").onClick(() => modal.close())).addButton((button) => button.setButtonText("Reset progress").setWarning().onClick(async () => {
+    new import_obsidian6.Setting(modal.contentEl).addButton((button) => button.setButtonText("Cancel").onClick(() => modal.close())).addButton((button) => button.setButtonText("Reset progress").setWarning().onClick(async () => {
       button.setDisabled(true);
       await this.plugin.run(async () => {
         const { heads } = this.readProgress(book);
@@ -1572,12 +1606,12 @@ var LibraryView = class extends import_obsidian5.ItemView {
     modal.open();
   }
   deleteDialog(book) {
-    const modal = new import_obsidian5.Modal(this.app);
+    const modal = new import_obsidian6.Modal(this.app);
     modal.setTitle("Delete from library?");
     modal.contentEl.createEl("p", {
       text: "Hide \u201C" + this.title(book) + "\u201D from your library and remove its library PDF reference. The original PDF, notes, and reading progress are kept."
     });
-    new import_obsidian5.Setting(modal.contentEl).addButton((button) => button.setButtonText("Cancel").onClick(() => modal.close())).addButton((button) => button.setButtonText("Delete from library").setWarning().onClick(async () => {
+    new import_obsidian6.Setting(modal.contentEl).addButton((button) => button.setButtonText("Cancel").onClick(() => modal.close())).addButton((button) => button.setButtonText("Delete from library").setWarning().onClick(async () => {
       button.setDisabled(true);
       await this.plugin.run(async () => {
         await this.plugin.deleteFromLibrary(book);
@@ -1589,7 +1623,7 @@ var LibraryView = class extends import_obsidian5.ItemView {
   }
   renderCover(parent, book) {
     const cover = parent.createEl("span", { cls: "ol-cover", attr: { "aria-hidden": "true" } });
-    (0, import_obsidian5.setIcon)(cover, "file-text");
+    (0, import_obsidian6.setIcon)(cover, "file-text");
     cover.createSpan({ text: "PDF" });
     const page = this.personals.get(book.id)?.coverPage;
     const selectedPage = page && book.pageCount && page <= book.pageCount ? page : void 0;
@@ -1619,14 +1653,14 @@ var LibraryView = class extends import_obsidian5.ItemView {
     const button = this.button(parent, "", action);
     button.addClass("clickable-icon", "ol-icon-button");
     button.setAttribute("aria-label", label);
-    (0, import_obsidian5.setTooltip)(button, label);
-    (0, import_obsidian5.setIcon)(button, icon);
+    (0, import_obsidian6.setTooltip)(button, label);
+    (0, import_obsidian6.setIcon)(button, icon);
     return button;
   }
   connection() {
     const source = this.plugin.localFolder || this.plugin.origin;
     if (!source) return this.configure();
-    const modal = new import_obsidian5.Modal(this.app);
+    const modal = new import_obsidian6.Modal(this.app);
     modal.setTitle("Library connection");
     const info = modal.contentEl.createDiv("ol-connection-info");
     const status = info.createDiv({ cls: "ol-connection-state", attr: { role: "status" } });
@@ -1669,27 +1703,27 @@ var LibraryView = class extends import_obsidian5.ItemView {
     modal.open();
   }
   configure() {
-    const modal = new import_obsidian5.Modal(this.app);
+    const modal = new import_obsidian6.Modal(this.app);
     modal.setTitle("Library source");
     modal.modalEl.addClass("ol-source-modal");
-    (0, import_obsidian5.setIcon)(modal.titleEl.createSpan({ attr: { "aria-hidden": "true" } }), "database");
+    (0, import_obsidian6.setIcon)(modal.titleEl.createSpan({ attr: { "aria-hidden": "true" } }), "database");
     const close = modal.modalEl.createEl("button", {
       cls: "ol-source-close",
       attr: { type: "button", "aria-label": "Close library source" }
     });
-    (0, import_obsidian5.setIcon)(close, "x");
+    (0, import_obsidian6.setIcon)(close, "x");
     close.addEventListener("click", () => modal.close());
     renderLibrarySourceSettings(modal.contentEl, this.plugin, () => modal.close());
     modal.open();
   }
   folderDialog(book) {
-    const modal = new import_obsidian5.Modal(this.app);
+    const modal = new import_obsidian6.Modal(this.app);
     modal.setTitle("Book study folder");
     let path = this.personals.get(book.id)?.folder ?? "";
-    new import_obsidian5.Setting(modal.contentEl).setName("Vault folder").setDesc("Creates Files for the PDF reference and Notes for the book record and new study notes.").addText((text) => text.setValue(path).setPlaceholder("Studies/Software Engineering/Book").onChange((value) => {
+    new import_obsidian6.Setting(modal.contentEl).setName("Vault folder").setDesc("Creates Files for the PDF reference and Notes for the book record and new study notes.").addText((text) => text.setValue(path).setPlaceholder("Studies/Software Engineering/Book").onChange((value) => {
       path = value;
     }));
-    new import_obsidian5.Setting(modal.contentEl).addButton((button) => button.setButtonText("Link folder").setCta().onClick(async () => {
+    new import_obsidian6.Setting(modal.contentEl).addButton((button) => button.setButtonText("Link folder").setCta().onClick(async () => {
       button.setDisabled(true);
       await this.plugin.run(async () => {
         await this.plugin.linkFolder(book, path);
@@ -1700,10 +1734,10 @@ var LibraryView = class extends import_obsidian5.ItemView {
     modal.open();
   }
   coverDialog(book) {
-    const modal = new import_obsidian5.Modal(this.app);
+    const modal = new import_obsidian6.Modal(this.app);
     modal.setTitle("Cover page");
     let value = String(this.personals.get(book.id)?.coverPage ?? 1);
-    new import_obsidian5.Setting(modal.contentEl).setName("PDF page").setDesc("Use 1 to return to the first page. A custom cover image on the server takes priority.").addText((text) => {
+    new import_obsidian6.Setting(modal.contentEl).setName("PDF page").setDesc("Use 1 to return to the first page. A custom cover image on the server takes priority.").addText((text) => {
       text.inputEl.type = "number";
       text.inputEl.min = "1";
       text.inputEl.max = String(book.pageCount);
@@ -1711,7 +1745,7 @@ var LibraryView = class extends import_obsidian5.ItemView {
         value = next;
       });
     });
-    new import_obsidian5.Setting(modal.contentEl).addButton((button) => button.setButtonText("Save cover").setCta().onClick(async () => {
+    new import_obsidian6.Setting(modal.contentEl).addButton((button) => button.setButtonText("Save cover").setCta().onClick(async () => {
       button.setDisabled(true);
       await this.plugin.run(async () => {
         const coverPage = Number(value);
@@ -1726,10 +1760,10 @@ var LibraryView = class extends import_obsidian5.ItemView {
     modal.open();
   }
   studyNoteDialog(book) {
-    const modal = new import_obsidian5.Modal(this.app);
+    const modal = new import_obsidian6.Modal(this.app);
     modal.setTitle("New note");
     let name = "";
-    const canSplit = !import_obsidian5.Platform.isMobile && book.availability === "available";
+    const canSplit = !import_obsidian6.Platform.isMobile && book.availability === "available";
     const actionLabel = canSplit ? "Create and study" : "Create note";
     const creatingLabel = canSplit ? "Creating and opening\u2026" : "Creating note\u2026";
     let saved;
@@ -1744,7 +1778,7 @@ var LibraryView = class extends import_obsidian5.ItemView {
       const waitingLabel = openingOnly ? "Opening note?" : creatingLabel;
       submit.disabled = true;
       submit.empty();
-      (0, import_obsidian5.setIcon)(submit.createSpan({ cls: "ol-study-note-spinner", attr: { "aria-hidden": "true" } }), "loader-circle");
+      (0, import_obsidian6.setIcon)(submit.createSpan({ cls: "ol-study-note-spinner", attr: { "aria-hidden": "true" } }), "loader-circle");
       submit.createSpan({ text: waitingLabel });
       status.setText(waitingLabel);
       try {
@@ -1761,7 +1795,7 @@ var LibraryView = class extends import_obsidian5.ItemView {
         status.setText(saved ? "Note saved at " + saved.path + "." : "");
       }
     };
-    new import_obsidian5.Setting(modal.contentEl).setName("Filename").addText((text) => {
+    new import_obsidian6.Setting(modal.contentEl).setName("Filename").addText((text) => {
       field = text.inputEl;
       text.setPlaceholder("Chapter 1").onChange((value) => {
         name = value;
@@ -1772,7 +1806,7 @@ var LibraryView = class extends import_obsidian5.ItemView {
         void create();
       });
     });
-    new import_obsidian5.Setting(modal.contentEl).addButton((button) => {
+    new import_obsidian6.Setting(modal.contentEl).addButton((button) => {
       submit = button.buttonEl;
       button.setButtonText(actionLabel).setCta().onClick(create);
     });
@@ -1781,7 +1815,7 @@ var LibraryView = class extends import_obsidian5.ItemView {
     field.focus();
   }
   showBookProgress(book) {
-    const modal = new import_obsidian5.Modal(this.app);
+    const modal = new import_obsidian6.Modal(this.app);
     modal.setTitle("Reading progress for " + this.title(book));
     const { heads, conflict: conflict2, current } = this.readProgress(book);
     if (conflict2) {
@@ -1799,17 +1833,17 @@ var LibraryView = class extends import_obsidian5.ItemView {
       if (current) modal.contentEl.createEl("p", {
         text: "Last confirmed on " + new Date(current.updatedAt).toLocaleString()
       });
-      new import_obsidian5.Setting(modal.contentEl).setName("Last confirmed page").addText((text) => {
+      new import_obsidian6.Setting(modal.contentEl).setName("Last confirmed page").addText((text) => {
         text.inputEl.type = "number";
         text.inputEl.min = "1";
         text.setValue(value).onChange((next) => {
           value = next;
         });
       });
-      new import_obsidian5.Setting(modal.contentEl).setName("Completed").addToggle((toggle) => toggle.setValue(complete).onChange((next) => {
+      new import_obsidian6.Setting(modal.contentEl).setName("Completed").addToggle((toggle) => toggle.setValue(complete).onChange((next) => {
         complete = next;
       }));
-      new import_obsidian5.Setting(modal.contentEl).addButton((button) => button.setButtonText("Save progress").setCta().onClick(async () => {
+      new import_obsidian6.Setting(modal.contentEl).addButton((button) => button.setButtonText("Save progress").setCta().onClick(async () => {
         button.setDisabled(true);
         await this.plugin.run(async () => {
           await this.plugin.record(book, Number(value), complete, heads);
@@ -1823,7 +1857,7 @@ var LibraryView = class extends import_obsidian5.ItemView {
   async showBookDetails(book) {
     const workspace = this.app.workspace;
     const request = ++this.detailsRequest;
-    const leaf = import_obsidian5.Platform.isMobile ? void 0 : workspace.getLeavesOfType(DETAILS_VIEW)[0] ?? workspace.getRightLeaf(false);
+    const leaf = import_obsidian6.Platform.isMobile ? void 0 : workspace.getLeavesOfType(DETAILS_VIEW)[0] ?? workspace.getRightLeaf(false);
     if (leaf) {
       if (leaf.view.getViewType() !== DETAILS_VIEW) await leaf.setViewState({ type: DETAILS_VIEW });
       if (request !== this.detailsRequest) return;
@@ -1834,7 +1868,7 @@ var LibraryView = class extends import_obsidian5.ItemView {
         return;
       }
     }
-    const modal = new import_obsidian5.Modal(this.app);
+    const modal = new import_obsidian6.Modal(this.app);
     modal.setTitle("Book details");
     modal.modalEl.addClass("ol-details-modal");
     this.renderDetails(modal.contentEl, book, () => modal.close(), true);
@@ -1882,11 +1916,11 @@ var LibraryView = class extends import_obsidian5.ItemView {
         if (inModal) close();
       });
       row.addClass("ol-note-link");
-      (0, import_obsidian5.setIcon)(row.createSpan({ attr: { "aria-hidden": "true" } }), "notebook-pen");
+      (0, import_obsidian6.setIcon)(row.createSpan({ attr: { "aria-hidden": "true" } }), "notebook-pen");
       const label = row.createSpan();
       label.createSpan({ text: file.basename });
       label.createSpan({ text: index === 0 ? "Book record" : "Study note", cls: "ol-secondary" });
-      (0, import_obsidian5.setIcon)(row.createSpan({ attr: { "aria-hidden": "true" } }), "chevron-right");
+      (0, import_obsidian6.setIcon)(row.createSpan({ attr: { "aria-hidden": "true" } }), "chevron-right");
     }
     this.button(notes, "+ Create study note", () => {
       if (inModal) close();
@@ -1909,19 +1943,19 @@ var LibraryView = class extends import_obsidian5.ItemView {
     }
   }
   editMetadata(book) {
-    const modal = new import_obsidian5.Modal(this.app);
+    const modal = new import_obsidian6.Modal(this.app);
     modal.setTitle("Edit metadata");
     const edit = modal.contentEl;
     const personal = this.personals.get(book.id);
     let title = personal?.customTitle ?? "";
     let category = personal?.customCategory ?? "";
-    new import_obsidian5.Setting(edit).setName("Custom title").addText((text) => text.setPlaceholder(book.title).setValue(title).onChange((value) => {
+    new import_obsidian6.Setting(edit).setName("Custom title").addText((text) => text.setPlaceholder(book.title).setValue(title).onChange((value) => {
       title = value;
     }));
-    new import_obsidian5.Setting(edit).setName("Custom category").addText((text) => text.setPlaceholder(book.category).setValue(category).onChange((value) => {
+    new import_obsidian6.Setting(edit).setName("Custom category").addText((text) => text.setPlaceholder(book.category).setValue(category).onChange((value) => {
       category = value;
     }));
-    new import_obsidian5.Setting(edit).addButton((button) => button.setButtonText("Save changes").onClick(() => this.plugin.run(async () => {
+    new import_obsidian6.Setting(edit).addButton((button) => button.setButtonText("Save changes").onClick(() => this.plugin.run(async () => {
       await this.plugin.personalize(book, { customTitle: title.trim(), customCategory: category.trim() });
       modal.close();
     })));
@@ -1931,7 +1965,7 @@ var LibraryView = class extends import_obsidian5.ItemView {
 function chooseVaultPath(plugin, folders2, onSelect, onClose) {
   const options = folders2 ? plugin.app.vault.getAllFolders() : plugin.app.vault.getMarkdownFiles();
   const paths = options.map((file) => file.path).sort(collator2.compare);
-  const picker = new class extends import_obsidian5.SuggestModal {
+  const picker = new class extends import_obsidian6.SuggestModal {
     getSuggestions(query) {
       return paths.filter((path) => normalize(path).includes(normalize(query.trim())));
     }
@@ -1951,13 +1985,13 @@ function chooseVaultPath(plugin, folders2, onSelect, onClose) {
 }
 function confirmDataMove(plugin, from, to, existing) {
   return new Promise((resolve) => {
-    const modal = new import_obsidian5.Modal(plugin.app);
+    const modal = new import_obsidian6.Modal(plugin.app);
     modal.setTitle(existing ? "Use existing library?" : "Move library data?");
     modal.contentEl.createEl("p", { text: "Current folder: " + from + "/" });
     modal.contentEl.createEl("p", { text: "Selected folder: " + to + "/" });
     const description = existing ? "Load the library in the selected folder." + (existing.sourceHasData ? " Both folders contain library data. Files in the current folder will stay there." : "") : "Pause Fast Note Sync on all devices before moving the data.";
     modal.contentEl.createEl("p", { text: description });
-    new import_obsidian5.Setting(modal.contentEl).addButton((button) => button.setButtonText("Cancel").onClick(() => modal.close())).addButton((button) => button.setButtonText(existing ? "Use existing library" : "Move data").setCta().onClick(() => {
+    new import_obsidian6.Setting(modal.contentEl).addButton((button) => button.setButtonText("Cancel").onClick(() => modal.close())).addButton((button) => button.setButtonText(existing ? "Use existing library" : "Move data").setCta().onClick(() => {
       resolve(true);
       modal.close();
     }));
@@ -1967,7 +2001,7 @@ function confirmDataMove(plugin, from, to, existing) {
 }
 function renderDataStorage(settings, plugin) {
   const group = settingsGroup2(settings, "Data storage", "database");
-  const row = new import_obsidian5.Setting(group).setName("Library data folder").setDesc("Stores catalog, progress, and PDF references.");
+  const row = new import_obsidian6.Setting(group).setName("Library data folder").setDesc("Stores catalog, progress, and PDF references.");
   const feedback = group.createDiv({ cls: "ol-data-error", attr: { role: "status" } });
   let field;
   let browse;
@@ -2021,8 +2055,8 @@ function renderDataStorage(settings, plugin) {
     cls: "ol-settings-icon",
     attr: { type: "button", "aria-label": "Select library data folder" }
   });
-  (0, import_obsidian5.setIcon)(browse, "folder");
-  (0, import_obsidian5.setTooltip)(browse, "Select library data folder");
+  (0, import_obsidian6.setIcon)(browse, "folder");
+  (0, import_obsidian6.setTooltip)(browse, "Select library data folder");
   browse.addEventListener("pointerdown", (event) => {
     if (field === field.ownerDocument.activeElement) event.preventDefault();
   });
@@ -2048,14 +2082,14 @@ function settingsGroup2(parent, title, icon) {
   const section = parent.createEl("section", { cls: "ol-settings-section" });
   if (title && icon) {
     const heading = section.createEl("h3");
-    (0, import_obsidian5.setIcon)(heading.createSpan({ attr: { "aria-hidden": "true" } }), icon);
+    (0, import_obsidian6.setIcon)(heading.createSpan({ attr: { "aria-hidden": "true" } }), icon);
     heading.createSpan({ text: title });
   }
   return section.createDiv("ol-settings-group");
 }
 function addSourceIcon2(parent, icon, cls) {
   const el = parent.createSpan({ cls, attr: { "aria-hidden": "true" } });
-  (0, import_obsidian5.setIcon)(el, icon);
+  (0, import_obsidian6.setIcon)(el, icon);
   return el;
 }
 function renderLibrarySettings(container, plugin, onSuccess) {
@@ -2072,16 +2106,16 @@ function renderLibrarySettings(container, plugin, onSuccess) {
   const source = settingsGroup2(settings, onSuccess ? void 0 : "Library source", "server");
   let localPath = plugin.localFolder;
   let serverAddress = plugin.origin;
-  let sourceType = localPath && import_obsidian5.Platform.isDesktopApp ? "local" : serverAddress ? "server" : "";
-  const location = new import_obsidian5.Setting(source).setName("Storage location");
+  let sourceType = localPath && import_obsidian6.Platform.isDesktopApp ? "local" : serverAddress ? "server" : "";
+  const location = new import_obsidian6.Setting(source).setName("Storage location");
   location.settingEl.addClass("ol-storage-location");
   const fields = source.createDiv("ol-source-fields ol-settings-divider");
   const renderSource = () => {
-    location.setDesc(sourceType === "local" ? "Read PDFs from a local or shared folder this computer can access." : sourceType === "server" || import_obsidian5.Platform.isMobile ? "Connect to your library over private HTTPS." : "Choose a local folder or connect to a remote server.");
+    location.setDesc(sourceType === "local" ? "Read PDFs from a local or shared folder this computer can access." : sourceType === "server" || import_obsidian6.Platform.isMobile ? "Connect to your library over private HTTPS." : "Choose a local folder or connect to a remote server.");
     fields.empty();
     if (!sourceType) return;
     const local = sourceType === "local";
-    const row = new import_obsidian5.Setting(fields).setName(local ? "PDF folder" : "Server address").setDesc(local ? "Enter an absolute path, such as C:\\Books or \\\\files.home\\shares\\books." : "Enter the private HTTPS address of your library server.");
+    const row = new import_obsidian6.Setting(fields).setName(local ? "PDF folder" : "Server address").setDesc(local ? "Enter an absolute path, such as C:\\Books or \\\\files.home\\shares\\books." : "Enter the private HTTPS address of your library server.");
     row.settingEl.addClass("ol-source-setting");
     row.addText((input) => {
       if (onSuccess) {
@@ -2103,14 +2137,14 @@ function renderLibrarySettings(container, plugin, onSuccess) {
         status.dataset.state = state;
         actions.dataset.state = state;
         if (statusIcon && statusTitle && statusDetail) {
-          (0, import_obsidian5.setIcon)(statusIcon, icon);
+          (0, import_obsidian6.setIcon)(statusIcon, icon);
           statusTitle.setText(message);
           statusDetail.setText(detail);
         } else status.setText(message);
       };
       const serverOrigin = (value) => {
         if (/^(?:smb:\/\/|\\\\|\/\/)/i.test(value.trim())) {
-          throw new Error(import_obsidian5.Platform.isMobile ? "Your Linux server needs access to the shared folder. Enter the server\u2019s private HTTPS address here." : "Choose Local folder to use this shared folder directly, or enter your server\u2019s private HTTPS address.");
+          throw new Error(import_obsidian6.Platform.isMobile ? "Your Linux server needs access to the shared folder. Enter the server\u2019s private HTTPS address here." : "Choose Local folder to use this shared folder directly, or enter your server\u2019s private HTTPS address.");
         }
         try {
           return endpoint(value);
@@ -2182,7 +2216,7 @@ function renderLibrarySettings(container, plugin, onSuccess) {
       const guide = fields.createEl("details", { cls: "ol-server-guide" });
       const summary = guide.createEl("summary");
       for (const icon of onSuccess ? ["book-open"] : ["chevron-right", "chevron-down"]) {
-        (0, import_obsidian5.setIcon)(summary.createSpan({ cls: "ol-guide-" + icon, attr: { "aria-hidden": "true" } }), icon);
+        (0, import_obsidian6.setIcon)(summary.createSpan({ cls: "ol-guide-" + icon, attr: { "aria-hidden": "true" } }), icon);
       }
       summary.createSpan({ text: "Server setup guide" });
       if (onSuccess) addSourceIcon2(summary, "chevron-right", "ol-source-chevron");
@@ -2194,7 +2228,7 @@ function renderLibrarySettings(container, plugin, onSuccess) {
     }
   };
   const options = [];
-  options.push(["local", import_obsidian5.Platform.isDesktopApp ? "Local folder" : "Local folder (Desktop only)"]);
+  options.push(["local", import_obsidian6.Platform.isDesktopApp ? "Local folder" : "Local folder (Desktop only)"]);
   options.push(["server", "Remote server"]);
   const sourceIcon = () => sourceType === "local" ? "folder" : "server";
   const changeSource = (value) => {
@@ -2202,7 +2236,7 @@ function renderLibrarySettings(container, plugin, onSuccess) {
     renderSource();
   };
   let setSourceDisabled;
-  if (import_obsidian5.Platform.isDesktopApp) {
+  if (import_obsidian6.Platform.isDesktopApp) {
     const button = location.controlEl.createEl("button", {
       cls: onSuccess ? "ol-source-select" : "ol-filter-button",
       attr: { type: "button", "aria-haspopup": "menu", "aria-expanded": "false" }
@@ -2214,7 +2248,7 @@ function renderLibrarySettings(container, plugin, onSuccess) {
       const text = options.find(([value]) => value === sourceType)?.[1] ?? "Choose a source";
       label.setText(text);
       button.setAttribute("aria-label", "Storage location: " + text);
-      if (icon) (0, import_obsidian5.setIcon)(icon, sourceIcon());
+      if (icon) (0, import_obsidian6.setIcon)(icon, sourceIcon());
     };
     updateButton();
     button.addEventListener("click", () => showChoiceMenu2(button, options, sourceType, (value) => {
@@ -2238,7 +2272,7 @@ function renderLibrarySettings(container, plugin, onSuccess) {
       selector.onChange((value) => {
         if (value !== "server") return;
         changeSource(value);
-        if (icon) (0, import_obsidian5.setIcon)(icon, sourceIcon());
+        if (icon) (0, import_obsidian6.setIcon)(icon, sourceIcon());
       });
       setSourceDisabled = (disabled) => {
         selector.setDisabled(disabled);
@@ -2260,7 +2294,7 @@ function renderLibrarySettings(container, plugin, onSuccess) {
       ));
     }, 300);
   };
-  new import_obsidian5.Setting(notes).setName("Notes folder").setDesc("Location for new study notes.").addText((input) => {
+  new import_obsidian6.Setting(notes).setName("Notes folder").setDesc("Location for new study notes.").addText((input) => {
     input.setValue(plugin.studyRoot).onChange((value) => {
       try {
         plugin.studyRoot = studyFolder(value, plugin.storage.root);
@@ -2274,8 +2308,8 @@ function renderLibrarySettings(container, plugin, onSuccess) {
     const browse = input.inputEl.parentElement?.createEl("button", { attr: { "aria-label": "Select notes folder" } });
     if (!browse) return;
     browse.addClass("ol-settings-icon");
-    (0, import_obsidian5.setIcon)(browse, "folder");
-    (0, import_obsidian5.setTooltip)(browse, "Select notes folder");
+    (0, import_obsidian6.setIcon)(browse, "folder");
+    (0, import_obsidian6.setTooltip)(browse, "Select notes folder");
     browse.addEventListener("click", () => chooseVaultPath(plugin, true, (path) => {
       try {
         plugin.studyRoot = studyFolder(path, plugin.storage.root);
@@ -2287,7 +2321,7 @@ function renderLibrarySettings(container, plugin, onSuccess) {
       save();
     }));
   });
-  const template = new import_obsidian5.Setting(notes).setName("Note template").setDesc("Optional Markdown template.");
+  const template = new import_obsidian6.Setting(notes).setName("Note template").setDesc("Optional Markdown template.");
   template.settingEl.addClass("ol-settings-divider");
   template.addButton((select) => {
     select.buttonEl.addClass("ol-template-select");
@@ -2296,8 +2330,8 @@ function renderLibrarySettings(container, plugin, onSuccess) {
       attr: { "aria-label": "Clear note template" }
     });
     if (clear) {
-      (0, import_obsidian5.setIcon)(clear, "x");
-      (0, import_obsidian5.setTooltip)(clear, "Clear note template");
+      (0, import_obsidian6.setIcon)(clear, "x");
+      (0, import_obsidian6.setTooltip)(clear, "Clear note template");
       clear.addEventListener("click", () => {
         plugin.studyTemplate = "";
         update();
@@ -2321,7 +2355,7 @@ function renderLibrarySettings(container, plugin, onSuccess) {
     plugin.redraw();
     save();
   };
-  const layout = new import_obsidian5.Setting(appearance).setName("Default view").setDesc("How books are displayed.");
+  const layout = new import_obsidian6.Setting(appearance).setName("Default view").setDesc("How books are displayed.");
   const segments = layout.controlEl.createDiv({ cls: "ol-layout-segments", attr: { role: "group", "aria-label": "Default view" } });
   const choices = /* @__PURE__ */ new Map();
   const sync = () => {
@@ -2329,7 +2363,7 @@ function renderLibrarySettings(container, plugin, onSuccess) {
   };
   for (const [value, label, icon] of [["grid", "Grid", "layout-grid"], ["list", "List", "list"]]) {
     const button = segments.createEl("button");
-    (0, import_obsidian5.setIcon)(button.createSpan({ attr: { "aria-hidden": "true" } }), icon);
+    (0, import_obsidian6.setIcon)(button.createSpan({ attr: { "aria-hidden": "true" } }), icon);
     button.createSpan({ text: label });
     choices.set(value, button);
     button.addEventListener("click", () => {
@@ -2339,7 +2373,7 @@ function renderLibrarySettings(container, plugin, onSuccess) {
     });
   }
   sync();
-  const coverSize = new import_obsidian5.Setting(appearance).setName("Cover size").setDesc("Adjust the size of book covers.");
+  const coverSize = new import_obsidian6.Setting(appearance).setName("Cover size").setDesc("Adjust the size of book covers.");
   coverSize.settingEl.addClass("ol-settings-divider");
   const sizeLabel = coverSize.controlEl.createSpan({ cls: "ol-cover-size-value", text: plugin.appearance.coverSize + "px" });
   coverSize.addSlider((slider) => {
@@ -2351,7 +2385,7 @@ function renderLibrarySettings(container, plugin, onSuccess) {
       changeAppearance();
     });
   });
-  const progress = new import_obsidian5.Setting(appearance).setName("Show reading progress").setDesc("Display progress below book covers.");
+  const progress = new import_obsidian6.Setting(appearance).setName("Show reading progress").setDesc("Display progress below book covers.");
   progress.settingEl.addClass("ol-settings-divider");
   progress.addToggle((toggle) => {
     toggle.toggleEl.setAttribute("aria-label", "Show reading progress");
@@ -2403,7 +2437,7 @@ function capturePage(previous, observation, heads, now) {
 
 // local-typescript:src/main.ts
 var LOCAL_FOLDER_KEY = "obsidian-library-local-folder";
-var LibraryPlugin = class extends import_obsidian7.Plugin {
+var LibraryPlugin = class extends import_obsidian8.Plugin {
   constructor() {
     super(...arguments);
     __publicField(this, "storage");
@@ -2471,7 +2505,7 @@ var LibraryPlugin = class extends import_obsidian7.Plugin {
     this.deviceId = typeof stored === "string" && idPattern.test(stored) ? stored : crypto.randomUUID();
     this.app.saveLocalStorage(key, this.deviceId);
     const localFolder = this.app.loadLocalStorage(LOCAL_FOLDER_KEY);
-    if (import_obsidian7.Platform.isDesktopApp && typeof localFolder === "string") this.localFolder = localFolder;
+    if (import_obsidian8.Platform.isDesktopApp && typeof localFolder === "string") this.localFolder = localFolder;
     if (this.dataMigration) {
       await this.run(() => this.changeDataFolder(this.dataMigration.to, async () => true));
     }
@@ -2556,7 +2590,7 @@ var LibraryPlugin = class extends import_obsidian7.Plugin {
     try {
       await action();
     } catch (error) {
-      if (!this.stopped) new import_obsidian7.Notice(error instanceof Error ? error.message : "Could not complete the operation.");
+      if (!this.stopped) new import_obsidian8.Notice(error instanceof Error ? error.message : "Could not complete the operation.");
     }
   }
   async loadSnapshot() {
@@ -2642,13 +2676,13 @@ var LibraryPlugin = class extends import_obsidian7.Plugin {
           if (index % 20 === 0) await new Promise((resolve) => window.setTimeout(resolve, 0));
         }
       } while (!this.stopped && !this.migrating && !this.dataMigration && (this.regenerateAgain || source !== this.books));
-      if (failed && !this.stopped) new import_obsidian7.Notice("Some PDF references need attention. Open the book to see the error.");
+      if (failed && !this.stopped) new import_obsidian8.Notice("Some PDF references need attention. Open the book to see the error.");
     } finally {
       this.generatingReferences = false;
     }
   }
   async localProvider(folder) {
-    if (!import_obsidian7.Platform.isDesktopApp) throw new Error("Local folders are available on desktop.");
+    if (!import_obsidian8.Platform.isDesktopApp) throw new Error("Local folders are available on desktop.");
     const { LocalLibraryProvider: LocalLibraryProvider2 } = await Promise.resolve().then(() => (init_local(), local_exports));
     return new LocalLibraryProvider2(folder, this.deviceId, (canonical) => this.app.loadLocalStorage(this.localIdentitiesKey(canonical)));
   }
@@ -2715,7 +2749,7 @@ var LibraryPlugin = class extends import_obsidian7.Plugin {
     }
   }
   async useLocalFolder(value) {
-    if (!import_obsidian7.Platform.isDesktopApp) throw new Error("Local folders are available on desktop.");
+    if (!import_obsidian8.Platform.isDesktopApp) throw new Error("Local folders are available on desktop.");
     if (this.migrating || this.dataMigration || this.changingSource) throw new Error("Finish the current library change first.");
     this.changingSource = true;
     try {
@@ -2789,7 +2823,7 @@ var LibraryPlugin = class extends import_obsidian7.Plugin {
       const state = await this.readRemoteCatalog(origin, provider);
       if (this.stopped) return;
       await this.saveSettings(origin);
-      if (import_obsidian7.Platform.isDesktopApp) this.app.saveLocalStorage(LOCAL_FOLDER_KEY, "");
+      if (import_obsidian8.Platform.isDesktopApp) this.app.saveLocalStorage(LOCAL_FOLDER_KEY, "");
       this.localFolder = "";
       this.error = "";
       await this.publishRemoteCatalog(origin, state, provider);
@@ -2879,7 +2913,7 @@ var LibraryPlugin = class extends import_obsidian7.Plugin {
   async openPDF(book, page, side = false) {
     if (this.pdfPlusStatus() === "disabled") throw new Error("Enable PDF++ to open external references.");
     if (book.availability === "missing") throw new Error("Book not found on the server.");
-    if (book.source === "local" && !import_obsidian7.Platform.isDesktopApp) throw new Error("Local folders are available on desktop.");
+    if (book.source === "local" && !import_obsidian8.Platform.isDesktopApp) throw new Error("Local folders are available on desktop.");
     book = this.currentAvailableBook(book);
     const linked = this.storage.folderReference(this.storage.personals().get(book.id));
     if (book.source === "local") {
@@ -2898,7 +2932,7 @@ var LibraryPlugin = class extends import_obsidian7.Plugin {
       } catch {
         await leaf.openFile(file, { active: true });
       }
-      new import_obsidian7.Notice("Saved page: " + page);
+      new import_obsidian8.Notice("Saved page: " + page);
     } else {
       await leaf.openFile(file, { active: true });
     }
@@ -2917,7 +2951,7 @@ var LibraryPlugin = class extends import_obsidian7.Plugin {
     await this.storage.ensureReference(this.currentAvailableBook(book));
     this.currentAvailableBook(book);
     await navigator.clipboard.writeText("[[" + this.storage.referencePath(book.id) + "]]");
-    new import_obsidian7.Notice("Reference copied.");
+    new import_obsidian8.Notice("Reference copied.");
   }
   async record(book, page, completed, heads) {
     if (!Number.isSafeInteger(page) || page < 1 || book.pageCount && page > book.pageCount) {
@@ -2938,7 +2972,7 @@ var LibraryPlugin = class extends import_obsidian7.Plugin {
   }
   async linkFolder(book, path) {
     await this.storage.linkFolder(book, path);
-    new import_obsidian7.Notice("Folder linked to the book.");
+    new import_obsidian8.Notice("Folder linked to the book.");
   }
   async deleteFromLibrary(book) {
     try {
@@ -2953,11 +2987,11 @@ var LibraryPlugin = class extends import_obsidian7.Plugin {
   }
   async openStudyNote(note, book, page = 1) {
     let pdfLeaf;
-    if (!import_obsidian7.Platform.isMobile && book?.availability === "available") {
+    if (!import_obsidian8.Platform.isMobile && book?.availability === "available") {
       try {
         pdfLeaf = await this.openPDF(book, page);
       } catch (error) {
-        new import_obsidian7.Notice(error instanceof Error ? error.message : "Could not open the PDF alongside the note.");
+        new import_obsidian8.Notice(error instanceof Error ? error.message : "Could not open the PDF alongside the note.");
       }
     }
     const noteLeaf = pdfLeaf ? this.app.workspace.createLeafBySplit(pdfLeaf, "vertical") : this.app.workspace.getLeaf("tab");
@@ -3040,7 +3074,7 @@ var LibraryPlugin = class extends import_obsidian7.Plugin {
     return write;
   }
 };
-var LibrarySettings = class extends import_obsidian7.PluginSettingTab {
+var LibrarySettings = class extends import_obsidian8.PluginSettingTab {
   constructor(library) {
     super(library.app, library);
     this.library = library;

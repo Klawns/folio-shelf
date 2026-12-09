@@ -167,6 +167,17 @@ it("uses the typed filename for a study note and preserves an existing chapter",
 	await expect(storage.createStudyNote(book, ficha, "Capítulo 1", "")).rejects.toThrow("A note with that name already exists");
 });
 
+it("blocks study-note writes while library migration is pending", async () => {
+	const { storage, create } = testVault();
+	const ficha = create("Estudos/Redes/Meu livro.md", "Ficha");
+	await storage.pauseWrites();
+
+	await expect(storage.createStudyNote(book, ficha, "Capítulo 2", ""))
+		.rejects.toThrow("Library data migration is pending");
+
+	storage.resumeWrites();
+});
+
 it("creates a prefixed book record with the original title and reopens it", async () => {
 	const { storage, files, content, create, frontmatter } = testVault();
 	const misplacedState = create("Estudos/" + book.id + ".md", "Estado que foi movido por uma versão anterior.");
