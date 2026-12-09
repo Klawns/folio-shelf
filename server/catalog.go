@@ -46,6 +46,23 @@ type index struct {
 	Books   []record `json:"books"`
 }
 
+type pdfObservation struct {
+	Path       string
+	Hash       string
+	Size       int64
+	Modified   time.Time
+	HasSidecar bool
+}
+
+const (
+	pdfExtension     = ".pdf"
+	availableStatus  = "available"
+	missingStatus    = "missing"
+	filePathSuffix   = "/file"
+	coverPathSuffix  = "/cover"
+	singleMatchCount = 1
+)
+
 func newID() string {
 	b := make([]byte, 16)
 	rand.Read(b)
@@ -130,39 +147,51 @@ func categoryForPath(name string) string {
 	return category
 }
 
-func scan(root *os.Root, previous index, origin string) (index, error) {
-	byPath := make(map[string]record)
-	for _, old := range previous.Books {
-		byPath[old.Path] = old
-	}
-	found := make(map[string]record)
+func discoverPDFs(root *os.Root, known map[string]pdfObservation) ([]pdfObservation, error) {
+	observations := make([]pdfObservation, 0)
 	err := fs.WalkDir(root.FS(), ".", func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if entry.IsDir() || !entry.Type().IsRegular() || !strings.EqualFold(path.Ext(name), ".pdf") {
+		if entry.IsDir() || !entry.Type().IsRegular() || !strings.EqualFold(path.Ext(name), pdfExtension) {
 			return nil
 		}
 		info, err := entry.Info()
 		if err != nil {
 			return err
 		}
-		old := byPath[name]
-		hash := old.Hash
-		if hash == "" || old.Size != info.Size() || !old.Modified.Equal(info.ModTime()) {
+		knownFile := known[name]
+		hash := knownFile.Hash
+		if hash == "" || knownFile.Size != info.Size() || !knownFile.Modified.Equal(info.ModTime()) {
 			hash, err = hashFile(root, filepath.FromSlash(name), info)
 			if err != nil {
 				return err
 			}
 		}
-		found[name] = record{Path: name, Hash: hash, book: book{
-			ID: old.ID, Title: strings.TrimSuffix(path.Base(name), path.Ext(name)), Category: categoryForPath(name),
-			Format: "pdf", Size: info.Size(), Modified: info.ModTime().UTC(), ETag: fmt.Sprintf("%q", hash), Availability: "available",
-		}}
+		observations = append(observations, pdfObservation{
+			Path: name, Hash: hash, Size: info.Size(), Modified: info.ModTime().UTC(),
+			HasSidecar: existingCoverSidecar(root, name),
+		})
 		return nil
 	})
 	if err != nil {
-		return previous, err
+		return nil, err
+	}
+	return observations, nil
+}
+
+func reconcileCatalog(observations []pdfObservation, previous index, origin string) index {
+	byPath := make(map[string]record)
+	for _, old := range previous.Books {
+		byPath[old.Path] = old
+	}
+	found := make(map[string]record, len(observations))
+	for _, observation := range observations {
+		old := byPath[observation.Path]
+		found[observation.Path] = record{Path: observation.Path, Hash: observation.Hash, book: book{
+			ID: old.ID, Title: strings.TrimSuffix(path.Base(observation.Path), path.Ext(observation.Path)), Category: categoryForPath(observation.Path),
+			Format: "pdf", Size: observation.Size, Modified: observation.Modified, ETag: fmt.Sprintf("%q", observation.Hash), Availability: availableStatus,
+		}, HasSidecar: observation.HasSidecar}
 	}
 	missing := map[string][]record{}
 	newCount := map[string]int{}
@@ -182,7 +211,7 @@ func scan(root *os.Root, previous index, origin string) (index, error) {
 		old := byPath[current.Path]
 		if current.ID == "" {
 			matches := missing[current.Hash]
-			if len(matches) == 1 && newCount[current.Hash] == 1 {
+			if len(matches) == singleMatchCount && newCount[current.Hash] == singleMatchCount {
 				current.ID = matches[0].ID
 				old = matches[0]
 				moved[current.ID] = true
@@ -190,8 +219,7 @@ func scan(root *os.Root, previous index, origin string) (index, error) {
 				current.ID = newID()
 			}
 		}
-		current.ReadURL = origin + "/api/v1/books/" + current.ID + "/file"
-		current.HasSidecar = existingCoverSidecar(root, current.Path)
+		current.ReadURL = origin + "/api/v1/books/" + current.ID + filePathSuffix
 		if old.Hash == current.Hash && old.MetadataScanned {
 			current.MetadataScanned = true
 			current.CoverVersion = old.CoverVersion
@@ -208,7 +236,7 @@ func scan(root *os.Root, previous index, origin string) (index, error) {
 			}
 		}
 		if current.HasSidecar || current.HasGeneratedCover {
-			current.CoverURL = strings.TrimSuffix(current.ReadURL, "/file") + "/cover"
+			current.CoverURL = strings.TrimSuffix(current.ReadURL, filePathSuffix) + coverPathSuffix
 		}
 		next.Books = append(next.Books, current)
 	}
@@ -218,10 +246,10 @@ func scan(root *os.Root, previous index, origin string) (index, error) {
 				continue
 			}
 			old.Category = categoryForPath(old.Path)
-			old.Availability = "missing"
-			old.ReadURL = origin + "/api/v1/books/" + old.ID + "/file"
+			old.Availability = missingStatus
+			old.ReadURL = origin + "/api/v1/books/" + old.ID + filePathSuffix
 			if old.CoverURL != "" {
-				old.CoverURL = strings.TrimSuffix(old.ReadURL, "/file") + "/cover"
+				old.CoverURL = strings.TrimSuffix(old.ReadURL, filePathSuffix) + coverPathSuffix
 			}
 			next.Books = append(next.Books, old)
 		}
@@ -236,9 +264,21 @@ func scan(root *os.Root, previous index, origin string) (index, error) {
 			}
 		}
 		if unchanged {
-			return previous, nil
+			return previous
 		}
 	}
 	next.Version = newID()
-	return next, nil
+	return next
+}
+
+func scan(root *os.Root, previous index, origin string) (index, error) {
+	known := make(map[string]pdfObservation, len(previous.Books))
+	for _, old := range previous.Books {
+		known[old.Path] = pdfObservation{Path: old.Path, Hash: old.Hash, Size: old.Size, Modified: old.Modified}
+	}
+	observations, err := discoverPDFs(root, known)
+	if err != nil {
+		return previous, err
+	}
+	return reconcileCatalog(observations, previous, origin), nil
 }
