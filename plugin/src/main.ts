@@ -1,5 +1,5 @@
 import { Notice, Platform, Plugin, PluginSettingTab, TFile, WorkspaceLeaf } from "obsidian";
-import { DataMigration, UseExistingLibrary, moveLibraryData, pendingMigration, planMigration, saveMigration } from "./migration";
+import { DataMigration, UseExistingLibrary, completeMigration, pendingMigration, planMigration, saveMigration } from "./migration";
 import { Book, Progress, endpoint, idPattern, progressHeads, studyFolder } from "./model";
 import type { LocalLibraryProvider } from "./local";
 import { RemoteLibraryProvider } from "./remote";
@@ -639,10 +639,8 @@ export default class LibraryPlugin extends Plugin {
 				this.dataMigration = migration;
 			}
 			const migration = this.dataMigration;
-			await moveLibraryData(this.app, this.storage, migration);
-			const destination = new LibraryStorage(this.app, migration.to, migration.legacy);
-			await this.persistSettings(undefined, destination);
-			saveMigration(this.app, null);
+			const destination = await completeMigration(this.app, this.storage, migration,
+				value => this.persistSettings(undefined, value));
 			this.storage = destination;
 			this.dataMigration = undefined;
 			committed = true;
