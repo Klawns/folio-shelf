@@ -4,6 +4,7 @@ O plugin será escrito em TypeScript e o servidor em Go. O primeiro marco é uma
 
 ## Plugin Obsidian
 
+- **Limites das requisições remotas.** `requestUrl` não expõe cancelamento. O plugin encerra a espera após 15 s, ignora uma resposta tardia, bloqueia novas chamadas à origem enquanto a requisição anterior continuar pendente e limita o total pendente a quatro. O transporte original ainda pode permanecer ativo; cancelamento real exige uma API compatível com CORS e desktop/mobile.
 - **TypeScript em modo estrito, npm e esbuild**, a partir do template oficial do Obsidian. Usar `tsc --noEmit` para checagem, versionar o lockfile e gerar `main.js`, `manifest.json` e `styles.css` para instalação. O manifesto terá `isDesktopOnly: false`. A versão mínima do Obsidian será definida com as versões efetivamente validadas. [Template oficial](https://github.com/obsidianmd/obsidian-sample-plugin)
 - **Interface com DOM nativo, `ItemView`, CSS Grid e variáveis do tema**, sem framework de UI. A biblioteca abre numa aba, em português do Brasil, com busca e filtros locais e renderização em lotes. Capas ausentes usam um placeholder. Percentuais só aparecem quando houver contagem confiável de páginas.
 - **APIs públicas de Workspace, Vault e FileManager** para abas, arquivos e frontmatter. Usar `requestUrl` para a API de catálogo e deixar a leitura de PDFs com o PDF++. Manter a integração com o leitor isolada da lógica de catálogo e progresso. Evitar APIs de Node e Electron no código executado pelo plugin.

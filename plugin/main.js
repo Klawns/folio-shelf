@@ -900,11 +900,55 @@ var CatalogPendingError = class extends Error {
 var MAX_CATALOG_PAGES = 500;
 var MAX_CATALOG_BOOKS = 5e4;
 var CATALOG_TIMEOUT_MS = 6e4;
-async function requestServer(origin, path, method = "GET", headers) {
+var REMOTE_REQUEST_TIMEOUT_MS = 15e3;
+var MAX_PENDING_REMOTE_REQUESTS = 4;
+var REMOTE_REQUEST_TIMEOUT_MESSAGE = "Remote request timed out after 15 seconds. Obsidian does not cancel this request; retry after it finishes.";
+var pendingRequests = /* @__PURE__ */ new Map();
+var timedOutOrigins = /* @__PURE__ */ new Set();
+async function requestServer(origin, path, method = "GET", headers, timeoutMs = REMOTE_REQUEST_TIMEOUT_MS, timeoutMessage = REMOTE_REQUEST_TIMEOUT_MESSAGE) {
+  const requestOrigin = new URL(origin).origin;
+  if (timedOutOrigins.has(requestOrigin)) {
+    throw new Error("A previous request to this server is still pending after a timeout. Retry after it finishes.");
+  }
+  const pending = [...pendingRequests.values()].reduce((total, requests2) => total + requests2.size, 0);
+  if (pending >= MAX_PENDING_REMOTE_REQUESTS) {
+    throw new Error("Too many remote requests are still pending. Wait for them to finish before retrying.");
+  }
+  const request = Promise.resolve().then(() => (0, import_obsidian4.requestUrl)({
+    url: new URL(path, origin).href,
+    ...method !== "GET" ? { method } : {},
+    ...headers ? { headers } : {},
+    throw: false
+  }));
+  const requests = pendingRequests.get(requestOrigin) ?? /* @__PURE__ */ new Set();
+  requests.add(request);
+  pendingRequests.set(requestOrigin, requests);
+  const release = () => {
+    const current = pendingRequests.get(requestOrigin);
+    current?.delete(request);
+    if (!current?.size) {
+      pendingRequests.delete(requestOrigin);
+      timedOutOrigins.delete(requestOrigin);
+    }
+  };
+  void request.then(release, release);
+  let timer;
+  const timeoutError = new Error(timeoutMessage);
   try {
-    return await (0, import_obsidian4.requestUrl)({ url: origin + path, ...method !== "GET" ? { method } : {}, ...headers ? { headers } : {}, throw: false });
-  } catch {
+    return await Promise.race([
+      request,
+      new Promise((_, reject) => {
+        timer = window.setTimeout(() => {
+          timedOutOrigins.add(requestOrigin);
+          reject(timeoutError);
+        }, timeoutMs);
+      })
+    ]);
+  } catch (error) {
+    if (error === timeoutError) throw error;
     throw new Error(`Could not reach the library server. Open ${origin}/health on this device and check access to the private network and whether the device trusts the HTTPS certificate.`);
+  } finally {
+    window.clearTimeout(timer);
   }
 }
 async function checkServer(request) {
@@ -952,7 +996,14 @@ async function fetchCatalog(origin, request) {
   throw new Error("Could not fetch a consistent catalog version.");
 }
 async function checkPDF(url) {
-  const response = await (0, import_obsidian4.requestUrl)({ url, method: "HEAD", throw: false });
+  const response = await requestServer(
+    new URL(url).origin,
+    url,
+    "HEAD",
+    void 0,
+    REMOTE_REQUEST_TIMEOUT_MS,
+    "PDF availability check timed out after 15 seconds. Obsidian does not cancel this request; retry after it finishes."
+  );
   if (response.status === 404) throw new Error("Book not found on the server.");
   if (response.status === 415) throw new Error("The file is incompatible with the PDF reader.");
   if (response.status === 401 || response.status === 403) throw new Error("PDF access is unavailable on this network.");
@@ -970,19 +1021,16 @@ var RemoteLibraryProvider = class {
       const remaining = this.deadline - performance.now();
       const timeoutError = new Error("Catalog synchronization timed out after 60 seconds. Try refreshing the library again.");
       if (remaining <= 0) throw timeoutError;
-      let timer;
-      try {
-        const response = await Promise.race([
-          requestServer(this.origin, path, method, headers),
-          new Promise((_, reject) => {
-            timer = window.setTimeout(() => reject(timeoutError), remaining);
-          })
-        ]);
-        if (performance.now() >= this.deadline) throw timeoutError;
-        return response;
-      } finally {
-        window.clearTimeout(timer);
-      }
+      const response = await requestServer(
+        this.origin,
+        path,
+        method,
+        headers,
+        Math.min(REMOTE_REQUEST_TIMEOUT_MS, remaining),
+        remaining <= REMOTE_REQUEST_TIMEOUT_MS ? timeoutError.message : REMOTE_REQUEST_TIMEOUT_MESSAGE
+      );
+      if (performance.now() >= this.deadline) throw timeoutError;
+      return response;
     });
   }
   ownsReference(id, url) {
