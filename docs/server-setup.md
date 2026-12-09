@@ -85,7 +85,7 @@ Run Compose commands from the repository root. Use `sudo` if your user needs it 
 
 - To change the PDF folder, run `python3 server/scripts/configurar-biblioteca.py` and follow the prompt.
 - After remounting the PDF disk, run `docker compose up -d --force-recreate` to refresh the bind mount.
-- The GitHub Actions workflow publishes a multi-architecture container image to GHCR after the main branch tests pass. On the first publish, set the `folio-shelf-server` package visibility to **Public** in GitHub Packages so the server can pull without registry credentials.
+- The GitHub Actions workflow publishes a multi-architecture, public container image to GHCR after the main branch tests pass. The server pulls it without registry credentials.
 - To enable automatic server updates, install the update script and systemd units from `server/` on the host. Set `LIBRARY_COMPOSE_DIR` in `/etc/default/folio-shelf-update` to the directory containing this server's `docker-compose.yml` and `.env`. Then enable the timer:
 
   ```sh
