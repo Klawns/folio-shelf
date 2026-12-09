@@ -119,6 +119,17 @@ it.each(["remote", "local"])("persists %s library deletion and allows retry and 
 	expect((await storage.ensureReference(bookToDelete)).path).toBe(reference.path);
 });
 
+it("restores a deleted book by removing only its deletion marker", async () => {
+	const { storage, create, files } = testVault();
+	const marker = create("Library/_state/deleted/" + book.id + ".md", "---\nbookId: " + book.id + "\n---\n");
+	create("Library/_state/deleted/22345678-1234-1234-1234-123456789abc.md", "other");
+
+	await storage.restoreDeletedBook(book.id);
+
+	expect(files.has(marker.path)).toBe(false);
+	expect(storage.deletedBookIds()).toEqual(new Set(["22345678-1234-1234-1234-123456789abc"]));
+});
+
 it("reconciles missing and synced hidden references without touching user files or other sources", async () => {
 	const { storage, create, files } = testVault();
 	const reference = await storage.ensureReference(book);
