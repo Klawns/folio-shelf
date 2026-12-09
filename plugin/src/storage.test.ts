@@ -234,6 +234,26 @@ it("applies and reloads a custom data folder in a fresh vault", async () => {
 	expect(files.has("Library/_state")).toBe(false);
 });
 
+it("does not restore the legacy notes root for a custom data folder", async () => {
+	const { app, files } = testVault();
+	const start = pluginFor(app);
+	const plugin = await start();
+	await plugin.changeDataFolder("Custom/Library", vi.fn());
+	await plugin.saveData({
+		dataRoot: "Custom/Library", legacyDataLayout: true,
+		studyRoot: "Biblioteca/Notas", studyTemplate: "", appearance: plugin.appearance,
+		origin: "",
+	});
+
+	const restarted = await start();
+	expect(restarted.storage.root).toBe("Custom/Library");
+	expect(restarted.studyRoot).toBe("Custom/Library/Notes");
+	await restarted.storage.note(book, restarted.studyRoot);
+
+	expect(files.has("Custom/Library/Notes")).toBe(true);
+	expect([...files.keys()].some(path => path === "Biblioteca" || path.startsWith("Biblioteca/"))).toBe(false);
+});
+
 it.each([false, true])("adopts a synced library with source data present: %s", async sourceHasData => {
 	const { app, files } = testVault();
 	const start = pluginFor(app);

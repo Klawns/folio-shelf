@@ -50,7 +50,10 @@ export class LibraryStorage {
 		this.personalPath = this.statePath + (legacy ? "/livros/" : "/books/");
 		this.progressPath = this.statePath + (legacy ? "/progresso/" : "/progress/");
 		this.deletedPath = this.statePath + "/deleted/";
-		this.notesPath = legacy ? LEGACY_ROOT + "/Notas/" : ROOT + "/Notes/";
+		const legacyNotesPath = LEGACY_ROOT + "/Notas/";
+		const hasLegacyNotes = app.vault.getAbstractFileByPath(legacyNotesPath.slice(0, -1)) instanceof TFolder;
+		this.notesPath = root === LEGACY_ROOT || (legacy && hasLegacyNotes)
+			? legacyNotesPath : this.root + "/Notes/";
 		this.studyNoteOperations = new StudyNoteOperations({
 			app,
 			ensureFolder: path => this.ensureFolder(path),

@@ -1,6 +1,6 @@
 import { Notice, Platform, Plugin, PluginSettingTab, TFile, WorkspaceLeaf } from "obsidian";
 import { DataMigration, UseExistingLibrary, completeMigration, pendingMigration, planMigration, saveMigration } from "./migration";
-import { Book, Progress, endpoint, idPattern, progressHeads, studyFolder } from "./model";
+import { Book, LEGACY_ROOT, Progress, endpoint, idPattern, progressHeads, studyFolder } from "./model";
 import type { LocalLibraryProvider } from "./local";
 import { RemoteLibraryProvider } from "./remote";
 import { LibraryStorage, Personal } from "./storage";
@@ -63,7 +63,11 @@ export default class LibraryPlugin extends Plugin {
 		const coverSize = settings?.appearance?.coverSize;
 		if (typeof coverSize === "number" && coverSize >= 110 && coverSize <= 220) this.appearance.coverSize = coverSize;
 		if (typeof settings?.appearance?.showProgress === "boolean") this.appearance.showProgress = settings.appearance.showProgress;
-		if (typeof settings?.studyRoot === "string") this.studyRoot = settings.studyRoot;
+		if (typeof settings?.studyRoot === "string") {
+			const legacyStudyRoot = LEGACY_ROOT + "/Notas";
+			this.studyRoot = settings.studyRoot === legacyStudyRoot && this.storage.notesPath !== legacyStudyRoot + "/"
+				? this.storage.notesPath.slice(0, -1) : settings.studyRoot;
+		}
 		if (typeof settings?.studyTemplate === "string") this.studyTemplate = settings.studyTemplate;
 		if (typeof settings?.origin === "string") {
 			try { this.origin = endpoint(settings.origin); } catch { this.origin = ""; }

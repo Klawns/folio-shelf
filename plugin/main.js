@@ -329,7 +329,9 @@ var LibraryStorage = class {
     this.personalPath = this.statePath + (legacy ? "/livros/" : "/books/");
     this.progressPath = this.statePath + (legacy ? "/progresso/" : "/progress/");
     this.deletedPath = this.statePath + "/deleted/";
-    this.notesPath = legacy ? LEGACY_ROOT + "/Notas/" : ROOT + "/Notes/";
+    const legacyNotesPath = LEGACY_ROOT + "/Notas/";
+    const hasLegacyNotes = app.vault.getAbstractFileByPath(legacyNotesPath.slice(0, -1)) instanceof import_obsidian2.TFolder;
+    this.notesPath = root === LEGACY_ROOT || legacy && hasLegacyNotes ? legacyNotesPath : this.root + "/Notes/";
     this.studyNoteOperations = new StudyNoteOperations({
       app,
       ensureFolder: (path) => this.ensureFolder(path),
@@ -2491,7 +2493,10 @@ var LibraryPlugin = class extends import_obsidian8.Plugin {
     const coverSize = settings?.appearance?.coverSize;
     if (typeof coverSize === "number" && coverSize >= 110 && coverSize <= 220) this.appearance.coverSize = coverSize;
     if (typeof settings?.appearance?.showProgress === "boolean") this.appearance.showProgress = settings.appearance.showProgress;
-    if (typeof settings?.studyRoot === "string") this.studyRoot = settings.studyRoot;
+    if (typeof settings?.studyRoot === "string") {
+      const legacyStudyRoot = LEGACY_ROOT + "/Notas";
+      this.studyRoot = settings.studyRoot === legacyStudyRoot && this.storage.notesPath !== legacyStudyRoot + "/" ? this.storage.notesPath.slice(0, -1) : settings.studyRoot;
+    }
     if (typeof settings?.studyTemplate === "string") this.studyTemplate = settings.studyTemplate;
     if (typeof settings?.origin === "string") {
       try {
