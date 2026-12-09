@@ -184,6 +184,50 @@ it("reconciles missing remote records only after a successful catalog read", asy
 	expect(owns(id, book.readUrl.replace(origin, "https://other.example"))).toBe(false);
 });
 
+it("restores a hidden remote book when its content etag changes", async () => {
+	const origin = "https://library.example";
+	const id = "12345678-1234-1234-1234-123456789abc";
+	const previous = { id, title: "Book", category: "Test", sizeBytes: 100, format: "pdf" as const,
+		readUrl: origin + "/api/v1/books/" + id + "/file", availability: "available" as const,
+		etag: '"old"', lastModified: "2026-12-01T00:00:00Z" };
+	const next = { ...previous, etag: '"new"', lastModified: "2026-12-02T00:00:00Z" };
+	const restoreDeletedBook = vi.fn().mockResolvedValue(undefined);
+	const library = new LibraryPlugin({} as never, {} as never);
+	Object.assign(library, {
+		origin, books: [previous], catalogIdentity: { origin, version: "old" },
+		storage: {
+			deletedBookIds: () => new Set([id]), restoreDeletedBook,
+			reconcileReferences: vi.fn(), personals: () => new Map(),
+		},
+	});
+	const provider = { ownsReference: () => true } as unknown as RemoteLibraryProvider;
+	await (library as unknown as { publishRemoteCatalog(origin: string, state: { version: string; books: Book[] }, provider: RemoteLibraryProvider): Promise<void> })
+		.publishRemoteCatalog(origin, { version: "new", books: [next] }, provider);
+
+	expect(restoreDeletedBook).toHaveBeenCalledExactlyOnceWith(id);
+	expect(library.books).toEqual([next]);
+});
+
+it("keeps a hidden remote book deleted when its etag is unchanged", async () => {
+	const origin = "https://library.example";
+	const id = "12345678-1234-1234-1234-123456789abc";
+	const book = { id, title: "Book", category: "Test", sizeBytes: 100, format: "pdf" as const,
+		readUrl: origin + "/api/v1/books/" + id + "/file", availability: "available" as const,
+		etag: '"same"', lastModified: "2026-12-01T00:00:00Z" };
+	const restoreDeletedBook = vi.fn();
+	const library = new LibraryPlugin({} as never, {} as never);
+	Object.assign(library, {
+		origin, books: [book], catalogIdentity: { origin, version: "old" },
+		storage: { deletedBookIds: () => new Set([id]), restoreDeletedBook,
+			reconcileReferences: vi.fn(), personals: () => new Map() },
+	});
+	const provider = { ownsReference: () => true } as unknown as RemoteLibraryProvider;
+	await (library as unknown as { publishRemoteCatalog(origin: string, state: { version: string; books: Book[] }, provider: RemoteLibraryProvider): Promise<void> })
+		.publishRemoteCatalog(origin, { version: "new", books: [{ ...book }] }, provider);
+
+	expect(restoreDeletedBook).not.toHaveBeenCalled();
+});
+
 it("prepares the reference while checking the PDF and waits for both before opening", async () => {
 	const book = { id: "12345678-1234-1234-1234-123456789abc", readUrl: "https://library.example/book.pdf", availability: "available" };
 	const file = { path: referencePath(book.id) };

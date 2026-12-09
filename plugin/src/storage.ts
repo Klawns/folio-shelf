@@ -100,6 +100,14 @@ export class LibraryStorage {
 		return this.write(() => this.deleteFromLibraryInternal(book));
 	}
 
+	restoreDeletedBook(bookId: string): Promise<void> {
+		return this.write(async () => {
+			if (!idPattern.test(bookId)) throw new Error("Invalid book ID.");
+			const marker = this.app.vault.getAbstractFileByPath(this.deletedPath + bookId + ".md");
+			if (marker instanceof TFile) await this.app.fileManager.trashFile(marker);
+		});
+	}
+
 	private async deleteFromLibraryInternal(book: Book): Promise<void> {
 		if (!idPattern.test(book.id)) throw new Error("Invalid book ID.");
 		await this.ensureFolder(this.deletedPath.slice(0, -1));

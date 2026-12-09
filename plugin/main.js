@@ -368,6 +368,13 @@ var LibraryStorage = class {
   deleteFromLibrary(book) {
     return this.write(() => this.deleteFromLibraryInternal(book));
   }
+  restoreDeletedBook(bookId) {
+    return this.write(async () => {
+      if (!idPattern.test(bookId)) throw new Error("Invalid book ID.");
+      const marker = this.app.vault.getAbstractFileByPath(this.deletedPath + bookId + ".md");
+      if (marker instanceof import_obsidian2.TFile) await this.app.fileManager.trashFile(marker);
+    });
+  }
   async deleteFromLibraryInternal(book) {
     if (!idPattern.test(book.id)) throw new Error("Invalid book ID.");
     await this.ensureFolder(this.deletedPath.slice(0, -1));
@@ -2776,6 +2783,7 @@ var LibraryPlugin = class extends import_obsidian8.Plugin {
     return version && !this.localFolder && this.hasCatalog(origin, version) ? { version, books: this.books } : provider.readCatalog();
   }
   async publishRemoteCatalog(origin, state, provider) {
+    const previousBooks = this.books;
     const previous = this.catalogIdentity;
     if (previous?.origin === origin && previous.version !== state.version) {
       const versions = this.supersededVersions.get(origin) ?? /* @__PURE__ */ new Set();
@@ -2784,11 +2792,24 @@ var LibraryPlugin = class extends import_obsidian8.Plugin {
     }
     this.supersededVersions.get(origin)?.delete(state.version);
     const changed = !this.hasCatalog(origin, state.version);
+    if (changed) await this.restoreReplacedBooks(previousBooks, state.books);
     this.applyCatalog(origin, state);
     this.connected = true;
     this.lastRefresh = /* @__PURE__ */ new Date();
     await this.reconcileReferences(state.books, (id, url) => provider.ownsReference(id, url));
     if (changed) void this.regenerateReferences();
+  }
+  async restoreReplacedBooks(previousBooks, nextBooks) {
+    if (!previousBooks.length || !nextBooks.length) return;
+    const hidden = this.storage.deletedBookIds();
+    if (!hidden.size) return;
+    const nextById = new Map(nextBooks.map((book) => [book.id, book]));
+    const replaced = previousBooks.flatMap((previous) => {
+      const next = nextById.get(previous.id);
+      if (!next || previous.source !== void 0 || !hidden.has(previous.id) || !previous.etag) return [];
+      return next.source === void 0 && next.availability === "available" && next.etag && next.etag !== previous.etag ? [previous] : [];
+    });
+    await Promise.all(replaced.map((book) => this.storage.restoreDeletedBook(book.id)));
   }
   async refreshCatalog(origin) {
     this.busy = true;

@@ -363,6 +363,7 @@ export default class LibraryPlugin extends Plugin {
 	}
 
 	private async publishRemoteCatalog(origin: string, state: { version: string; books: Book[] }, provider: RemoteLibraryProvider) {
+		const previousBooks = this.books;
 		const previous = this.catalogIdentity;
 		if (previous?.origin === origin && previous.version !== state.version) {
 			const versions = this.supersededVersions.get(origin) ?? new Set<string>();
@@ -371,11 +372,26 @@ export default class LibraryPlugin extends Plugin {
 		}
 		this.supersededVersions.get(origin)?.delete(state.version);
 		const changed = !this.hasCatalog(origin, state.version);
+		if (changed) await this.restoreReplacedBooks(previousBooks, state.books);
 		this.applyCatalog(origin, state);
 		this.connected = true;
 		this.lastRefresh = new Date();
 		await this.reconcileReferences(state.books, (id, url) => provider.ownsReference(id, url));
 		if (changed) void this.regenerateReferences();
+	}
+
+	private async restoreReplacedBooks(previousBooks: Book[], nextBooks: Book[]): Promise<void> {
+		if (!previousBooks.length || !nextBooks.length) return;
+		const hidden = this.storage.deletedBookIds();
+		if (!hidden.size) return;
+		const nextById = new Map(nextBooks.map(book => [book.id, book]));
+		const replaced = previousBooks.flatMap(previous => {
+			const next = nextById.get(previous.id);
+			if (!next || previous.source !== undefined || !hidden.has(previous.id) || !previous.etag) return [];
+			return next.source === undefined && next.availability === "available"
+				&& next.etag && next.etag !== previous.etag ? [previous] : [];
+		});
+		await Promise.all(replaced.map(book => this.storage.restoreDeletedBook(book.id)));
 	}
 
 	private async refreshCatalog(origin: string): Promise<void> {
