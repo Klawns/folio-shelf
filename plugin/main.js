@@ -900,9 +900,9 @@ var CatalogPendingError = class extends Error {
 var MAX_CATALOG_PAGES = 500;
 var MAX_CATALOG_BOOKS = 5e4;
 var CATALOG_TIMEOUT_MS = 6e4;
-async function requestServer(origin, path) {
+async function requestServer(origin, path, method = "GET", headers) {
   try {
-    return await (0, import_obsidian4.requestUrl)({ url: origin + path, throw: false });
+    return await (0, import_obsidian4.requestUrl)({ url: origin + path, ...method !== "GET" ? { method } : {}, ...headers ? { headers } : {}, throw: false });
   } catch {
     throw new Error(`Could not reach the library server. Open ${origin}/health on this device and check access to the private network and whether the device trusts the HTTPS certificate.`);
   }
@@ -966,14 +966,14 @@ var RemoteLibraryProvider = class {
     this.origin = origin;
     // Refresh and connection checks create one provider per synchronization.
     __publicField(this, "deadline", performance.now() + CATALOG_TIMEOUT_MS);
-    __publicField(this, "requestCatalog", async (path) => {
+    __publicField(this, "requestCatalog", async (path, method, headers) => {
       const remaining = this.deadline - performance.now();
       const timeoutError = new Error("Catalog synchronization timed out after 60 seconds. Try refreshing the library again.");
       if (remaining <= 0) throw timeoutError;
       let timer;
       try {
         const response = await Promise.race([
-          requestServer(this.origin, path),
+          requestServer(this.origin, path, method, headers),
           new Promise((_, reject) => {
             timer = window.setTimeout(() => reject(timeoutError), remaining);
           })
@@ -993,6 +993,12 @@ var RemoteLibraryProvider = class {
   }
   readCatalog() {
     return fetchCatalog(this.origin, this.requestCatalog);
+  }
+  async deleteMissingBook(id, version) {
+    const response = await this.requestCatalog("/api/v1/books/" + encodeURIComponent(id), "DELETE", { "If-Match": version });
+    if (response.status === 409) throw new Error("The catalog changed. Refresh and try again.");
+    if (response.status === 404) throw new Error("This missing book is no longer in the catalog.");
+    if (response.status !== 200) throw new Error("Could not remove the missing book (HTTP " + response.status + ").");
   }
   checkPDF(url) {
     return checkPDF(url);
@@ -1204,6 +1210,26 @@ function renderLibrarySourceSettings(container, plugin, onSuccess) {
   renderSource();
 }
 
+// local-typescript:src/missing.ts
+var MISSING_RETENTION_MS = 7 * 24 * 60 * 60 * 1e3;
+function pausedDuration(lastSuccessfulScan, pausedAt, now, interval) {
+  if (pausedAt !== void 0) return Math.max(0, now - pausedAt);
+  if (lastSuccessfulScan === void 0 || now - lastSuccessfulScan <= interval * 2) return 0;
+  return Math.max(0, now - (lastSuccessfulScan + interval));
+}
+function reconcileMissingBooks(current, previous, now, pausedFor) {
+  const found = new Set(current.map((book) => book.id));
+  const books = current.map((book) => ({ ...book, availability: "available", missingSince: void 0 }));
+  for (const old of previous) {
+    if (found.has(old.id)) continue;
+    const previousMissingSince = old.availability === "missing" && old.missingSince ? Date.parse(old.missingSince) : Number.NaN;
+    const missingSince = Number.isFinite(previousMissingSince) ? previousMissingSince + pausedFor : now;
+    if (now - missingSince >= MISSING_RETENTION_MS) continue;
+    books.push({ ...old, availability: "missing", missingSince: new Date(missingSince).toISOString() });
+  }
+  return books;
+}
+
 // local-typescript:src/view.ts
 var VIEW = "folio-shelf";
 var DETAILS_VIEW = "folio-shelf-details";
@@ -1245,6 +1271,7 @@ var LibraryView = class extends import_obsidian6.ItemView {
     __publicField(this, "query", "");
     __publicField(this, "category", "");
     __publicField(this, "status", "");
+    __publicField(this, "showMissing", false);
     __publicField(this, "page", 1);
     __publicField(this, "isRenderingEnabled", false);
     __publicField(this, "body");
@@ -1255,6 +1282,8 @@ var LibraryView = class extends import_obsidian6.ItemView {
     __publicField(this, "layoutButtons", /* @__PURE__ */ new Map());
     __publicField(this, "summary");
     __publicField(this, "resultCount");
+    __publicField(this, "sectionTitle");
+    __publicField(this, "missingToggle");
     __publicField(this, "resume");
     __publicField(this, "details");
     __publicField(this, "detailsRequest", 0);
@@ -1327,8 +1356,14 @@ var LibraryView = class extends import_obsidian6.ItemView {
     };
     this.resume = root.createDiv("ol-resume-section");
     const heading = root.createDiv("ol-toolbar ol-section-heading");
-    const allBooks = heading.createEl("h3", { text: "All books" });
-    this.resultCount = allBooks.createSpan({ cls: "ol-result-count ol-secondary" });
+    this.sectionTitle = heading.createEl("h3", { text: "All books" });
+    this.resultCount = heading.createSpan({ cls: "ol-result-count ol-secondary" });
+    this.missingToggle = this.button(heading, "", () => {
+      this.showMissing = !this.showMissing;
+      this.reset();
+    });
+    this.missingToggle.addClass("ol-missing-toggle");
+    this.missingToggle.setAttribute("aria-pressed", "false");
     for (const [layout, label, icon] of [["grid", "Grid", "layout-grid"], ["list", "List", "list"]]) {
       this.layoutButtons.set(layout, this.iconButton(heading, label, icon, async () => {
         this.plugin.appearance.layout = layout;
@@ -1372,7 +1407,7 @@ var LibraryView = class extends import_obsidian6.ItemView {
     };
   }
   updateFilters() {
-    const categories = [...new Set(this.books.map((book) => this.categoryFor(book)))].sort(collator.compare);
+    const categories = [...new Set(this.visibleBooks().map((book) => this.categoryFor(book)))].sort(collator.compare);
     if (this.category && !categories.includes(this.category)) this.category = "";
     this.syncFilters(categories);
   }
@@ -1391,6 +1426,11 @@ var LibraryView = class extends import_obsidian6.ItemView {
       if (history?.length) this.progress.set(book.id, readingProgress(history, book.pageCount));
     }
     this.updateFilters();
+    const missingCount = this.books.filter((book) => book.availability === "missing").length;
+    this.missingToggle.hidden = missingCount === 0;
+    this.missingToggle.setText("Missing (" + missingCount + ")");
+    this.missingToggle.setAttribute("aria-pressed", String(this.showMissing));
+    this.sectionTitle.setText(this.showMissing ? "Missing books" : "All books");
     const local = Boolean(this.plugin.localFolder);
     const configured = local || Boolean(this.plugin.origin);
     this.refreshButton.hidden = !configured;
@@ -1399,8 +1439,9 @@ var LibraryView = class extends import_obsidian6.ItemView {
     this.connectionButton.setText(state);
     this.connectionButton.dataset.connected = String(this.plugin.connected === true);
     this.connectionButton.setAttribute("aria-label", configured ? state + ". Show library connection" : state);
-    const reading = this.books.filter((book) => this.progressFor(book).status === "reading").length;
-    this.summary.setText(this.bookCount(this.books.length) + " / " + reading + " in progress");
+    const available = this.books.filter((book) => book.availability === "available");
+    const reading = available.filter((book) => this.progressFor(book).status === "reading").length;
+    this.summary.setText(this.bookCount(available.length) + " / " + reading + " in progress");
     this.message.setText([
       this.plugin.busy ? "Loading library..." : "",
       this.plugin.error,
@@ -1440,6 +1481,17 @@ var LibraryView = class extends import_obsidian6.ItemView {
     this.updateFilters();
     this.draw();
   }
+  visibleBooks() {
+    return this.books.filter((book) => book.availability === "missing" === this.showMissing);
+  }
+  missingTime(book) {
+    if (!this.plugin.connected) return "Removal paused while the library source is unavailable";
+    const started = book.missingSince ? Date.parse(book.missingSince) : Date.now();
+    const remaining = Math.max(0, MISSING_RETENTION_MS - Math.max(0, Date.now() - started));
+    if (remaining < 60 * 60 * 1e3) return "Removal in " + Math.max(1, Math.ceil(remaining / (60 * 1e3))) + " min";
+    if (remaining < 24 * 60 * 60 * 1e3) return "Removal in " + Math.ceil(remaining / (60 * 60 * 1e3)) + " hr";
+    return "Removal in " + Math.ceil(remaining / (24 * 60 * 60 * 1e3)) + " days";
+  }
   title(book) {
     return this.personals.get(book.id)?.customTitle || book.title;
   }
@@ -1474,13 +1526,14 @@ var LibraryView = class extends import_obsidian6.ItemView {
   }
   draw() {
     this.body.empty();
-    const books = this.books;
+    const books = this.visibleBooks();
     if (!books.length) {
       this.resultCount.setText("");
       if (this.plugin.busy) return;
       const configured = this.plugin.origin || this.plugin.localFolder;
       const unavailable = configured && !this.plugin.connected;
-      this.body.createEl("p", { text: unavailable ? "Library unavailable" : "Your library is empty" });
+      this.body.createEl("p", { text: this.showMissing ? "No missing books." : unavailable ? "Library unavailable" : "Your library is empty" });
+      if (this.showMissing) return;
       if (!configured) this.body.createEl("p", { text: "Connect a folder or server to get started.", cls: "ol-secondary" });
       if (unavailable) this.button(this.body, "Reconnect", () => this.plugin.refresh());
       else this.button(this.body, "Configure library", () => this.configure());
@@ -1541,6 +1594,7 @@ var LibraryView = class extends import_obsidian6.ItemView {
     info.createSpan({ text: title, cls: "ol-card-title" });
     if (book.author) info.createSpan({ text: book.author, cls: "ol-secondary ol-card-author" });
     const footer = card.createDiv("ol-card-footer");
+    if (book.availability === "missing") footer.createSpan({ text: this.missingTime(book), cls: "ol-secondary" });
     if (this.plugin.appearance?.showProgress !== false || book.availability === "missing") this.renderProgress(footer, book);
     const menu = this.iconButton(footer, "Options for " + title, "ellipsis", () => this.showMenu(menu, book));
     card.addEventListener("contextmenu", (event) => {
@@ -1579,8 +1633,40 @@ var LibraryView = class extends import_obsidian6.ItemView {
     if (!conflict2 && !progress?.completed) add("Mark as finished", "check", () => this.markFinished(book));
     if (!conflict2 && progress && (progress.completed || progress.page > 1)) add("Reset progress...", "rotate-ccw", () => this.resetProgressDialog(book, progress));
     options.addSeparator();
-    add("Delete from library...", "trash-2", () => this.deleteDialog(book));
+    if (book.availability === "missing") {
+      add("Restore and check source...", "refresh-cw", () => this.restoreDialog(book));
+      add("Remove permanently...", "trash-2", () => this.removeMissingDialog(book));
+    } else add("Delete from library...", "trash-2", () => this.deleteDialog(book));
     return options;
+  }
+  restoreDialog(book) {
+    const modal = new import_obsidian6.Modal(this.app);
+    modal.setTitle("Restore book?");
+    modal.contentEl.createEl("p", { text: "Rescan the library source now. If the same book is found, it returns to All books with its reading data and notes." });
+    modal.contentEl.createEl("p", { text: "If the file is still absent, it remains here and the recovery window continues when scans are available." });
+    new import_obsidian6.Setting(modal.contentEl).addButton((button) => button.setButtonText("Cancel").onClick(() => modal.close())).addButton((button) => button.setButtonText("Restore and check").setCta().onClick(async () => {
+      button.setDisabled(true);
+      await this.plugin.run(async () => {
+        await this.plugin.refresh();
+        modal.close();
+      });
+      button.setDisabled(false);
+    }));
+    modal.open();
+  }
+  removeMissingDialog(book) {
+    const modal = new import_obsidian6.Modal(this.app);
+    modal.setTitle("Remove permanently?");
+    modal.contentEl.createEl("p", { text: this.title(book) + " will be removed from the library catalog now. The original PDF, notes, personal metadata, and reading history are kept." });
+    new import_obsidian6.Setting(modal.contentEl).addButton((button) => button.setButtonText("Cancel").onClick(() => modal.close())).addButton((button) => button.setButtonText("Remove permanently").setWarning().onClick(async () => {
+      button.setDisabled(true);
+      await this.plugin.run(async () => {
+        await this.plugin.removeMissingBook(book);
+        modal.close();
+      });
+      button.setDisabled(false);
+    }));
+    modal.open();
   }
   async markFinished(book) {
     const { conflict: conflict2, current, heads } = this.readProgress(book);
@@ -2440,26 +2526,6 @@ function capturePage(previous, observation, heads, now) {
   return { sample: previous, save: true };
 }
 
-// local-typescript:src/missing.ts
-var MISSING_RETENTION_MS = 7 * 24 * 60 * 60 * 1e3;
-function pausedDuration(lastSuccessfulScan, pausedAt, now, interval) {
-  if (pausedAt !== void 0) return Math.max(0, now - pausedAt);
-  if (lastSuccessfulScan === void 0 || now - lastSuccessfulScan <= interval * 2) return 0;
-  return Math.max(0, now - (lastSuccessfulScan + interval));
-}
-function reconcileMissingBooks(current, previous, now, pausedFor) {
-  const found = new Set(current.map((book) => book.id));
-  const books = current.map((book) => ({ ...book, availability: "available", missingSince: void 0 }));
-  for (const old of previous) {
-    if (found.has(old.id)) continue;
-    const previousMissingSince = old.availability === "missing" && old.missingSince ? Date.parse(old.missingSince) : Number.NaN;
-    const missingSince = Number.isFinite(previousMissingSince) ? previousMissingSince + pausedFor : now;
-    if (now - missingSince >= MISSING_RETENTION_MS) continue;
-    books.push({ ...old, availability: "missing", missingSince: new Date(missingSince).toISOString() });
-  }
-  return books;
-}
-
 // local-typescript:src/main.ts
 var LOCAL_FOLDER_KEY = "obsidian-library-local-folder";
 var LOCAL_SCAN_INTERVAL_MS = 3e4;
@@ -2852,7 +2918,7 @@ var LibraryPlugin = class extends import_obsidian8.Plugin {
     const replaced = previousBooks.flatMap((previous) => {
       const next = nextById.get(previous.id);
       if (!next || previous.source !== void 0 || !hidden.has(previous.id) || !previous.etag) return [];
-      return next.source === void 0 && next.availability === "available" && next.etag && next.etag !== previous.etag ? [previous] : [];
+      return next.source === void 0 && next.availability === "available" && (previous.availability === "missing" || next.etag && next.etag !== previous.etag) ? [previous] : [];
     });
     await Promise.all(replaced.map((book) => this.storage.restoreDeletedBook(book.id)));
   }
@@ -3048,6 +3114,30 @@ var LibraryPlugin = class extends import_obsidian8.Plugin {
     } finally {
       this.redraw();
     }
+  }
+  async removeMissingBook(book) {
+    if (book.availability !== "missing") throw new Error("Only missing books can be removed permanently.");
+    if (this.localFolder) {
+      const snapshot = this.localCatalogSnapshot(this.localFolder);
+      if (snapshot) this.app.saveLocalStorage(this.localCatalogKey(this.localFolder), {
+        ...snapshot,
+        books: snapshot.books.filter((entry) => entry.id !== book.id)
+      });
+      await this.storage.deleteFromLibrary(book);
+      this.setBooks(this.books.filter((entry) => entry.id !== book.id));
+      this.redraw();
+      return;
+    }
+    if (!this.origin) throw new Error("Connect to the remote library before removing this book.");
+    const origin = this.origin;
+    const provider = new RemoteLibraryProvider(origin);
+    const state = await provider.readCatalog();
+    const current = state.books.find((entry) => entry.id === book.id);
+    if (!current || current.availability !== "missing") throw new Error("This book is no longer marked as missing.");
+    await provider.deleteMissingBook(book.id, state.version);
+    await this.storage.deleteFromLibrary(book);
+    this.catalogIdentity = void 0;
+    await this.refreshCatalog(origin);
   }
   async createStudyNote(book, title) {
     const ficha = await this.storage.note(book, this.studyRoot);

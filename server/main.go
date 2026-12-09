@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"log"
 	"net"
 	"net/http"
@@ -12,14 +13,19 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
 
 const pdfWriteTimeout = 5 * time.Minute
 
+var errCatalogChanged = errors.New("catalog changed during scan")
+
 type service struct {
 	catalog   atomic.Pointer[index]
+	catalogMu sync.Mutex
+	indexPath string
 	root      string
 	marker    string
 	reads     chan struct{}
@@ -119,6 +125,7 @@ func (s *service) routes(corsOrigins string) http.Handler {
 	mux.HandleFunc("GET /api/v1/books/{id}", s.getBook)
 	mux.HandleFunc("GET /api/v1/books/{id}/file", s.getBook)
 	mux.HandleFunc("GET /api/v1/books/{id}/cover", s.getBook)
+	mux.HandleFunc("DELETE /api/v1/books/{id}", s.deleteMissingBook)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Add("Vary", "Origin")
@@ -126,14 +133,56 @@ func (s *service) routes(corsOrigins string) http.Handler {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Access-Control-Expose-Headers", "Accept-Ranges, Content-Range, Content-Length, ETag")
 			if r.Method == http.MethodOptions {
-				w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD")
-				w.Header().Set("Access-Control-Allow-Headers", "Range, If-Range")
+				w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, DELETE")
+				w.Header().Set("Access-Control-Allow-Headers", "Range, If-Range, If-Match")
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}
 		}
 		mux.ServeHTTP(w, r)
 	})
+}
+
+func (s *service) deleteMissingBook(w http.ResponseWriter, r *http.Request) {
+	if !s.ready.Load() {
+		http.Error(w, "Catalog unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	s.catalogMu.Lock()
+	defer s.catalogMu.Unlock()
+	current := s.catalog.Load()
+	if current == nil {
+		http.Error(w, "Catalog unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if strings.Trim(r.Header.Get("If-Match"), "\"") != current.Version {
+		http.Error(w, "Catalog changed", http.StatusConflict)
+		return
+	}
+	books := make([]record, 0, len(current.Books))
+	removed := false
+	for _, entry := range current.Books {
+		if entry.ID == r.PathValue("id") {
+			if entry.Availability != missingStatus {
+				http.Error(w, "Only missing books can be removed", http.StatusConflict)
+				return
+			}
+			removed = true
+			continue
+		}
+		books = append(books, entry)
+	}
+	if !removed {
+		http.NotFound(w, r)
+		return
+	}
+	next := index{Schema: current.Schema, Version: newID(), Books: books}
+	if err := saveIndex(s.indexPath, next); err != nil {
+		http.Error(w, "Could not persist catalog", http.StatusInternalServerError)
+		return
+	}
+	s.catalog.Store(&next)
+	writeJSON(w, map[string]string{"version": next.Version})
 }
 
 func (s *service) listBooks(w http.ResponseWriter, r *http.Request) {
@@ -283,6 +332,7 @@ func main() {
 	}
 	s := &service{root: env("LIBRARY_ROOT", "/srv/biblioteca/livros"), marker: ".obsidian-library", reads: make(chan struct{}, 4)}
 	indexPath := env("LIBRARY_INDEX", "/var/lib/obsidian-library/catalog.json")
+	s.indexPath = indexPath
 	s.covers = filepath.Join(filepath.Dir(indexPath), "covers")
 	infoTool, _ := exec.LookPath("pdfinfo")
 	var coverTool string
@@ -295,8 +345,8 @@ func main() {
 	if err != nil {
 		log.Fatal("could not load catalog index")
 	}
+	s.catalog.Store(&previous)
 	if _, err := os.Stat(indexPath); err == nil {
-		s.catalog.Store(&previous)
 		s.ready.Store(true)
 	}
 	scanStatePath := filepath.Join(filepath.Dir(indexPath), "scan-state.json")
@@ -308,9 +358,15 @@ func main() {
 			scanStarted := time.Now()
 			pausedFor := pausedDuration(state, scanStarted, interval)
 			root, err := s.openRoot()
+			var scannedFrom index
 			if err == nil {
+				current := s.catalog.Load()
+				if current == nil {
+					current = &previous
+				}
+				scannedFrom = *current
 				var next index
-				next, err = scanAfter(root, previous, publicURL, scanStarted, pausedFor)
+				next, err = scanAfter(root, scannedFrom, publicURL, scanStarted, pausedFor)
 				if err == nil {
 					// Reopen the configured path before committing in case the drive disappeared.
 					var mounted *os.Root
@@ -325,20 +381,38 @@ func main() {
 					}
 				}
 				root.Close()
-				if err == nil && (next.Version != previous.Version || s.catalog.Load() == nil) {
-					err = saveIndex(indexPath, next)
+				if err == nil {
+					s.catalogMu.Lock()
+					current := s.catalog.Load()
+					if current == nil || current.Version != scannedFrom.Version {
+						err = errCatalogChanged
+					} else if next.Version != scannedFrom.Version {
+						err = saveIndex(indexPath, next)
+					}
+					if err == nil {
+						previous = next
+						s.catalog.Store(&next)
+						s.ready.Store(true)
+					}
+					s.catalogMu.Unlock()
 				}
 				if err == nil {
-					previous = next
-					s.catalog.Store(&next)
-					s.ready.Store(true)
-					previous = s.enrich(previous, indexPath, infoTool, coverTool)
+					s.catalogMu.Lock()
+					current := s.catalog.Load()
+					if current != nil {
+						previous = s.enrich(*current, indexPath, infoTool, coverTool)
+					}
+					s.catalogMu.Unlock()
 					state = scanState{LastSuccessful: time.Now()}
 					if saveErr := saveScanState(scanStatePath, state); saveErr != nil {
 						state = scanState{LastSuccessful: time.Now(), PausedAt: time.Now()}
 						log.Print("could not persist catalog scan state")
 					}
 				}
+			}
+			if errors.Is(err, errCatalogChanged) {
+				<-tick.C
+				continue
 			}
 			if err != nil {
 				if state.PausedAt.IsZero() {

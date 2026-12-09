@@ -9,11 +9,11 @@ const MAX_CATALOG_PAGES = 500;
 const MAX_CATALOG_BOOKS = 50_000;
 const CATALOG_TIMEOUT_MS = 60_000;
 
-type CatalogRequest = (path: string) => ReturnType<typeof requestServer>;
+type CatalogRequest = (path: string, method?: string, headers?: Record<string, string>) => ReturnType<typeof requestServer>;
 
-async function requestServer(origin: string, path: string) {
+async function requestServer(origin: string, path: string, method = "GET", headers?: Record<string, string>) {
 	try {
-		return await requestUrl({ url: origin + path, throw: false });
+		return await requestUrl({ url: origin + path, ...(method !== "GET" ? { method } : {}), ...(headers ? { headers } : {}), throw: false });
 	} catch {
 		throw new Error(`Could not reach the library server. Open ${origin}/health on this device and check access to the private network and whether the device trusts the HTTPS certificate.`);
 	}
@@ -85,14 +85,14 @@ export class RemoteLibraryProvider implements LibraryProvider<{ version: string;
 
 	constructor(private origin: string) {}
 
-	private readonly requestCatalog: CatalogRequest = async path => {
+	private readonly requestCatalog: CatalogRequest = async (path, method, headers) => {
 		const remaining = this.deadline - performance.now();
 		const timeoutError = new Error("Catalog synchronization timed out after 60 seconds. Try refreshing the library again.");
 		if (remaining <= 0) throw timeoutError;
 		let timer: number | undefined;
 		try {
 			const response = await Promise.race([
-				requestServer(this.origin, path),
+				requestServer(this.origin, path, method, headers),
 				new Promise<never>((_, reject) => {
 					timer = window.setTimeout(() => reject(timeoutError), remaining);
 				}),
@@ -114,6 +114,13 @@ export class RemoteLibraryProvider implements LibraryProvider<{ version: string;
 
 	readCatalog() {
 		return fetchCatalog(this.origin, this.requestCatalog);
+	}
+
+	async deleteMissingBook(id: string, version: string): Promise<void> {
+		const response = await this.requestCatalog("/api/v1/books/" + encodeURIComponent(id), "DELETE", { "If-Match": version });
+		if (response.status === 409) throw new Error("The catalog changed. Refresh and try again.");
+		if (response.status === 404) throw new Error("This missing book is no longer in the catalog.");
+		if (response.status !== 200) throw new Error("Could not remove the missing book (HTTP " + response.status + ").");
 	}
 
 	checkPDF(url: string): Promise<void> {

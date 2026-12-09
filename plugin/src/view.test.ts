@@ -383,14 +383,49 @@ it("resumes the most recently read available book at its saved page", async () =
 	Object.assign(view, { sort: "reading" });
 	await view.render();
 	const grid = content.children.flatMap(node => node.children).find(node => node.cls === "ol-grid")!;
-	expect(grid.children).toHaveLength(3);
-	expect(JSON.stringify(grid.children[0])).toContain("unavailable");
-	expect(JSON.stringify(grid.children[1])).toContain("recent");
-	expect(JSON.stringify(grid.children[2])).toContain("earlier");
+	expect(grid.children).toHaveLength(2);
+	expect(JSON.stringify(grid.children[0])).toContain("recent");
+	expect(JSON.stringify(grid.children[1])).toContain("earlier");
 	progress.clear();
 	await view.render();
 	expect(content.children.flatMap(node => node.children).some(node => node.cls === "ol-resume")).toBe(false);
 	expect(openBook).toHaveBeenCalledExactlyOnceWith(books[1], 21, false);
+});
+
+it("keeps missing books out of All books and offers confirmed recovery actions", async () => {
+	const available: Book = { ...progressBook, title: "Available" };
+	const missing: Book = { ...progressBook, id: "22345678-1234-1234-1234-123456789abc", title: "Missing",
+		availability: "missing", missingSince: new Date(Date.now() - 60_000).toISOString() };
+	const removeMissingBook = vi.fn().mockResolvedValue(undefined);
+	const plugin = {
+		books: [available, missing], origin: "https://library.example", connected: true,
+		storage: { personals: () => new Map(), progress: () => new Map(), deletedBookIds: () => new Set() },
+		pdfPlusStatus: () => "enabled", libraryViewOpened: vi.fn(), refresh: vi.fn().mockResolvedValue(undefined), removeMissingBook,
+		run: (action: () => Promise<unknown>) => action(),
+	} as unknown as LibraryPlugin;
+	const view = new LibraryView({} as ConstructorParameters<typeof LibraryView>[0], plugin);
+	await view.onOpen();
+	type Node = { text: string; cls: string; children: Node[]; listeners: Map<string, () => unknown>; find(text: string): Node | undefined };
+	const content = view.contentEl as unknown as Node;
+	const grid = () => content.children.flatMap(node => node.children).find(node => node.cls === "ol-grid")!;
+	expect(JSON.stringify(grid())).toContain("Available");
+	expect(JSON.stringify(grid())).not.toContain("Missing");
+	content.find("Missing (1)")!.listeners.get("click")!();
+	expect(JSON.stringify(grid())).toContain("Missing");
+	expect(JSON.stringify(grid())).toContain("Removal in");
+	const menu = view as unknown as { bookMenu(book: Book): unknown; removeMissingDialog(book: Book): void };
+	menu.bookMenu(missing);
+	expect(menuItems.has("Restore and check source...")).toBe(true);
+	expect(menuItems.has("Remove permanently...")).toBe(true);
+
+	showModal.mockClear();
+	closeModal.mockClear();
+	menu.removeMissingDialog(missing);
+	const modal = showModal.mock.lastCall![0] as unknown as Node;
+	expect(JSON.stringify(modal)).toContain("reading history are kept");
+	await modal.find("Remove permanently")!.listeners.get("click")!();
+	expect(removeMissingBook).toHaveBeenCalledExactlyOnceWith(missing);
+	expect(closeModal).toHaveBeenCalledOnce();
 });
 
 it.each(["Enter", "blur", "picker"])("submits a data folder once via %s and restores it on cancellation", async trigger => {

@@ -5,6 +5,7 @@ import { Book, Progress, endpoint, readingProgress, studyFolder } from "./model"
 import { CatalogPendingError } from "./remote";
 import type { Personal } from "./storage";
 import { renderLibrarySourceSettings } from "./settings";
+import { MISSING_RETENTION_MS } from "./missing";
 
 export const VIEW = "folio-shelf";
 export const DETAILS_VIEW = "folio-shelf-details";
@@ -43,6 +44,7 @@ export class LibraryView extends ItemView {
 	private query = "";
 	private category = "";
 	private status = "";
+	private showMissing = false;
 	private page = 1;
 	private isRenderingEnabled = false;
 	private body!: HTMLElement;
@@ -53,6 +55,8 @@ export class LibraryView extends ItemView {
 	private layoutButtons = new Map<string, HTMLButtonElement>();
 	private summary!: HTMLElement;
 	private resultCount!: HTMLElement;
+	private sectionTitle!: HTMLElement;
+	private missingToggle!: HTMLButtonElement;
 	private resume!: HTMLElement;
 	private details?: { bookId: string; view: BookDetailsView };
 	private detailsRequest = 0;
@@ -108,8 +112,11 @@ export class LibraryView extends ItemView {
 		};
 		this.resume = root.createDiv("ol-resume-section");
 		const heading = root.createDiv("ol-toolbar ol-section-heading");
-		const allBooks = heading.createEl("h3", { text: "All books" });
-		this.resultCount = allBooks.createSpan({ cls: "ol-result-count ol-secondary" });
+		this.sectionTitle = heading.createEl("h3", { text: "All books" });
+		this.resultCount = heading.createSpan({ cls: "ol-result-count ol-secondary" });
+		this.missingToggle = this.button(heading, "", () => { this.showMissing = !this.showMissing; this.reset(); });
+		this.missingToggle.addClass("ol-missing-toggle");
+		this.missingToggle.setAttribute("aria-pressed", "false");
 		for (const [layout, label, icon] of [["grid", "Grid", "layout-grid"], ["list", "List", "list"]] as const) {
 			this.layoutButtons.set(layout, this.iconButton(heading, label, icon, async () => {
 				this.plugin.appearance.layout = layout;
@@ -154,7 +161,7 @@ export class LibraryView extends ItemView {
 	}
 
 	private updateFilters(): void {
-		const categories = [...new Set(this.books.map(book => this.categoryFor(book)))].sort(collator.compare);
+		const categories = [...new Set(this.visibleBooks().map(book => this.categoryFor(book)))].sort(collator.compare);
 		if (this.category && !categories.includes(this.category)) this.category = "";
 		this.syncFilters(categories);
 	}
@@ -175,6 +182,11 @@ export class LibraryView extends ItemView {
 			if (history?.length) this.progress.set(book.id, readingProgress(history, book.pageCount));
 		}
 		this.updateFilters();
+		const missingCount = this.books.filter(book => book.availability === "missing").length;
+		this.missingToggle.hidden = missingCount === 0;
+		this.missingToggle.setText("Missing (" + missingCount + ")");
+		this.missingToggle.setAttribute("aria-pressed", String(this.showMissing));
+		this.sectionTitle.setText(this.showMissing ? "Missing books" : "All books");
 		const local = Boolean(this.plugin.localFolder);
 		const configured = local || Boolean(this.plugin.origin);
 		this.refreshButton.hidden = !configured;
@@ -184,8 +196,9 @@ export class LibraryView extends ItemView {
 		this.connectionButton.setText(state);
 		this.connectionButton.dataset.connected = String(this.plugin.connected === true);
 		this.connectionButton.setAttribute("aria-label", configured ? state + ". Show library connection" : state);
-		const reading = this.books.filter(book => this.progressFor(book).status === "reading").length;
-		this.summary.setText(this.bookCount(this.books.length) + " / " + reading + " in progress");
+		const available = this.books.filter(book => book.availability === "available");
+		const reading = available.filter(book => this.progressFor(book).status === "reading").length;
+		this.summary.setText(this.bookCount(available.length) + " / " + reading + " in progress");
 		this.message.setText([
 			this.plugin.busy ? "Loading library..." : "",
 			this.plugin.error,
@@ -228,6 +241,19 @@ export class LibraryView extends ItemView {
 		this.draw();
 	}
 
+	private visibleBooks(): Book[] {
+		return this.books.filter(book => (book.availability === "missing") === this.showMissing);
+	}
+
+	private missingTime(book: Book): string {
+		if (!this.plugin.connected) return "Removal paused while the library source is unavailable";
+		const started = book.missingSince ? Date.parse(book.missingSince) : Date.now();
+		const remaining = Math.max(0, MISSING_RETENTION_MS - Math.max(0, Date.now() - started));
+		if (remaining < 60 * 60 * 1000) return "Removal in " + Math.max(1, Math.ceil(remaining / (60 * 1000))) + " min";
+		if (remaining < 24 * 60 * 60 * 1000) return "Removal in " + Math.ceil(remaining / (60 * 60 * 1000)) + " hr";
+		return "Removal in " + Math.ceil(remaining / (24 * 60 * 60 * 1000)) + " days";
+	}
+
 	private title(book: Book): string { return this.personals.get(book.id)?.customTitle || book.title; }
 	private categoryFor(book: Book): string { return this.personals.get(book.id)?.customCategory || book.category; }
 	private progressFor(book: Book): ReturnType<typeof readingProgress> {
@@ -261,13 +287,14 @@ export class LibraryView extends ItemView {
 
 	private draw(): void {
 		this.body.empty();
-		const books = this.books;
+		const books = this.visibleBooks();
 		if (!books.length) {
 			this.resultCount.setText("");
 			if (this.plugin.busy) return;
 			const configured = this.plugin.origin || this.plugin.localFolder;
 			const unavailable = configured && !this.plugin.connected;
-			this.body.createEl("p", { text: unavailable ? "Library unavailable" : "Your library is empty" });
+			this.body.createEl("p", { text: this.showMissing ? "No missing books." : unavailable ? "Library unavailable" : "Your library is empty" });
+			if (this.showMissing) return;
 			if (!configured) this.body.createEl("p", { text: "Connect a folder or server to get started.", cls: "ol-secondary" });
 			if (unavailable) this.button(this.body, "Reconnect", () => this.plugin.refresh());
 			else this.button(this.body, "Configure library", () => this.configure());
@@ -335,6 +362,7 @@ export class LibraryView extends ItemView {
 		info.createSpan({ text: title, cls: "ol-card-title" });
 		if (book.author) info.createSpan({ text: book.author, cls: "ol-secondary ol-card-author" });
 		const footer = card.createDiv("ol-card-footer");
+		if (book.availability === "missing") footer.createSpan({ text: this.missingTime(book), cls: "ol-secondary" });
 		if (this.plugin.appearance?.showProgress !== false || book.availability === "missing") this.renderProgress(footer, book);
 		const menu = this.iconButton(footer, "Options for " + title, "ellipsis", () => this.showMenu(menu, book));
 		card.addEventListener("contextmenu", event => {
@@ -376,8 +404,40 @@ export class LibraryView extends ItemView {
 		if (!conflict && !progress?.completed) add("Mark as finished", "check", () => this.markFinished(book));
 		if (!conflict && progress && (progress.completed || progress.page > 1)) add("Reset progress...", "rotate-ccw", () => this.resetProgressDialog(book, progress));
 		options.addSeparator();
-		add("Delete from library...", "trash-2", () => this.deleteDialog(book));
+		if (book.availability === "missing") {
+			add("Restore and check source...", "refresh-cw", () => this.restoreDialog(book));
+			add("Remove permanently...", "trash-2", () => this.removeMissingDialog(book));
+		} else add("Delete from library...", "trash-2", () => this.deleteDialog(book));
 		return options;
+	}
+
+	private restoreDialog(book: Book): void {
+		const modal = new Modal(this.app);
+		modal.setTitle("Restore book?");
+		modal.contentEl.createEl("p", { text: "Rescan the library source now. If the same book is found, it returns to All books with its reading data and notes." });
+		modal.contentEl.createEl("p", { text: "If the file is still absent, it remains here and the recovery window continues when scans are available." });
+		new Setting(modal.contentEl)
+			.addButton(button => button.setButtonText("Cancel").onClick(() => modal.close()))
+			.addButton(button => button.setButtonText("Restore and check").setCta().onClick(async () => {
+				button.setDisabled(true);
+				await this.plugin.run(async () => { await this.plugin.refresh(); modal.close(); });
+				button.setDisabled(false);
+			}));
+		modal.open();
+	}
+
+	private removeMissingDialog(book: Book): void {
+		const modal = new Modal(this.app);
+		modal.setTitle("Remove permanently?");
+		modal.contentEl.createEl("p", { text: this.title(book) + " will be removed from the library catalog now. The original PDF, notes, personal metadata, and reading history are kept." });
+		new Setting(modal.contentEl)
+			.addButton(button => button.setButtonText("Cancel").onClick(() => modal.close()))
+			.addButton(button => button.setButtonText("Remove permanently").setWarning().onClick(async () => {
+				button.setDisabled(true);
+				await this.plugin.run(async () => { await this.plugin.removeMissingBook(book); modal.close(); });
+				button.setDisabled(false);
+			}));
+		modal.open();
 	}
 
 	private async markFinished(book: Book): Promise<void> {
