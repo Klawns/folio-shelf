@@ -5,8 +5,6 @@ import { CatalogPendingError } from "./remote";
 
 export type FilterOption = readonly [value: string, label: string];
 
-const collator = new Intl.Collator("en", { sensitivity: "base", numeric: true });
-
 function showChoiceMenu(button: HTMLButtonElement, options: FilterOption[], value: string,
 	select: (value: string) => void, left = false): void {
 	const menu = new Menu();
@@ -107,7 +105,7 @@ export function renderLibrarySourceSettings(container: HTMLElement, plugin: Libr
 				if (plugin.error) return setState(plugin.connected ? "warning" : "error", plugin.error);
 				if (plugin.connected) {
 					const books = plugin.books.length + (plugin.books.length === 1 ? " book" : " books");
-					return onSuccess ? setState("connected", "Connected", books + " available", "circle-check") : setState("connected", "Connected · " + books);
+					return onSuccess ? setState("connected", "Connected", books + " available", "circle-check") : setState("connected", "Connected Â· " + books);
 				}
 				setState("error", "Unavailable");
 			};
@@ -159,3 +157,4 @@ export function renderLibrarySourceSettings(container: HTMLElement, plugin: Libr
 	}
 	renderSource();
 }
+
