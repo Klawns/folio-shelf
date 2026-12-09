@@ -72,6 +72,61 @@ it("rejects catalogs over the book limit before processing the page", async () =
 	await expect(new RemoteLibraryProvider("https://library.example").readCatalog()).rejects.toThrow("50,000 books");
 });
 
+it.each([
+	{
+		name: "health",
+		start: (provider: RemoteLibraryProvider) => provider.checkVersion(),
+		response: { status: 200, json: { version: "0.2.1", catalogReady: true, catalogVersion: "v1" } },
+	},
+	{
+		name: "catalog page",
+		start: (provider: RemoteLibraryProvider) => provider.readCatalog(),
+		response: { status: 200, json: { version: "v1", nextCursor: "", books: [] } },
+	},
+	{
+		name: "PDF HEAD",
+		start: (provider: RemoteLibraryProvider) => provider.checkPDF("https://library.example/book.pdf"),
+		response: { status: 200, headers: { "content-type": "application/pdf" } },
+	},
+	{
+		name: "missing-book removal",
+		start: (provider: RemoteLibraryProvider) => provider.deleteMissingBook("12345678-1234-1234-1234-123456789abc", "v1"),
+		response: { status: 200 },
+	},
+])("times out $name and blocks retries until its request settles", async ({ start, response }) => {
+	vi.useFakeTimers();
+	let finishRequest!: (value: unknown) => void;
+	requestUrl.mockReturnValueOnce(new Promise(resolve => { finishRequest = resolve; }));
+	const provider = new RemoteLibraryProvider("https://library.example");
+	const pending = start(provider);
+	const timedOut = expect(pending).rejects.toThrow("timed out after 15 seconds");
+	await vi.advanceTimersByTimeAsync(15_000);
+	await timedOut;
+	await expect(start(new RemoteLibraryProvider("https://library.example"))).rejects.toThrow("previous request to this server is still pending");
+	expect(requestUrl).toHaveBeenCalledTimes(1);
+
+	finishRequest(response);
+	await Promise.resolve();
+	await Promise.resolve();
+	requestUrl.mockResolvedValueOnce(response);
+	await start(new RemoteLibraryProvider("https://library.example"));
+	expect(requestUrl).toHaveBeenCalledTimes(2);
+});
+
+it("caps unresolved remote requests across different server origins", async () => {
+	vi.useFakeTimers();
+	const finishRequests: ((value: unknown) => void)[] = [];
+	requestUrl.mockImplementation(() => new Promise(resolve => { finishRequests.push(resolve); }));
+	const operations = Array.from({ length: 4 }, (_, index) => new RemoteLibraryProvider(`https://library-${index}.example`).checkVersion());
+	await Promise.resolve();
+	const capped = expect(new RemoteLibraryProvider("https://library-extra.example").checkVersion()).rejects.toThrow("Too many remote requests are still pending");
+	await capped;
+	expect(requestUrl).toHaveBeenCalledTimes(4);
+
+	for (const finish of finishRequests) finish({ status: 200, json: { version: "0.2.1", catalogReady: true } });
+	await Promise.all(operations);
+});
+
 it("releases a stalled refresh after its shared deadline and keeps the previous catalog", async () => {
 	vi.useFakeTimers();
 	const origin = "https://library.example";
@@ -88,11 +143,20 @@ it("releases a stalled refresh after its shared deadline and keeps the previous 
 	});
 	await (library as unknown as { loadSnapshot(): Promise<void> }).loadSnapshot();
 	const previousBooks = library.books;
-	requestUrl.mockImplementationOnce(() => new Promise(resolve => {
-		setTimeout(() => resolve({ status: 200, json: { version: "1", catalogReady: true, catalogVersion: "new" } }), 40_000);
-	}));
+	let pages = 0;
 	let finishPage!: (value: unknown) => void;
-	requestUrl.mockImplementationOnce(() => new Promise(resolve => { finishPage = resolve; }));
+	requestUrl.mockImplementation(({ url }) => {
+		if (url.endsWith("/health")) {
+			return new Promise(resolve => setTimeout(() => resolve({
+				status: 200, json: { version: "1", catalogReady: true, catalogVersion: "new" },
+			}), 14_000));
+		}
+		pages++;
+		if (pages === 4) return new Promise(resolve => { finishPage = resolve; });
+		return new Promise(resolve => setTimeout(() => resolve({
+			status: 200, json: { version: "new", nextCursor: "next" + pages, books: [] },
+		}), 14_000));
+	});
 	const refresh = library.refresh();
 	await vi.advanceTimersByTimeAsync(60_000);
 	expect(library.busy).toBe(false);
@@ -101,9 +165,11 @@ it("releases a stalled refresh after its shared deadline and keeps the previous 
 	expect(library.error).toContain("timed out after 60 seconds");
 	expect(library.books).toBe(previousBooks);
 	expect(saveSnapshot).not.toHaveBeenCalled();
-	finishPage({ status: 200, json: { version: "new", nextCursor: "next", books: [] } });
+	finishPage({ status: 200, json: { version: "new", nextCursor: "next4", books: [] } });
 	await vi.advanceTimersByTimeAsync(0);
-	expect(requestUrl).toHaveBeenCalledTimes(2);
+	expect(requestUrl).toHaveBeenCalledTimes(5);
+	expect(library.books).toBe(previousBooks);
+	expect(saveSnapshot).not.toHaveBeenCalled();
 });
 
 it("skips the catalog download and snapshot write when the server version matches", async () => {
@@ -259,6 +325,37 @@ it("deletes missing remote entries with a version-conditional request", async ()
 	});
 });
 
+it("keeps a missing book when its remote deletion times out and responds late", async () => {
+	vi.useFakeTimers();
+	const origin = "https://library.example";
+	const book: Book = {
+		id: "12345678-1234-1234-1234-123456789abc", title: "Missing", category: "Test", sizeBytes: 100,
+		format: "pdf", readUrl: origin + "/api/v1/books/12345678-1234-1234-1234-123456789abc/file",
+		availability: "missing", etag: "tag", lastModified: "2026-12-01T00:00:00Z",
+	};
+	let finishDelete!: (value: unknown) => void;
+	requestUrl.mockResolvedValueOnce({ status: 200, json: { version: "v1", nextCursor: "", books: [book] } });
+	requestUrl.mockReturnValueOnce(new Promise(resolve => { finishDelete = resolve; }));
+	const deleteFromLibrary = vi.fn();
+	const library = new LibraryPlugin({} as never, {} as never);
+	Object.assign(library, {
+		origin, books: [book], storage: { deleteFromLibrary },
+		app: { workspace: { getLeavesOfType: () => [] } },
+	});
+	const removal = library.removeMissingBook(book);
+	const timedOut = expect(removal).rejects.toThrow("timed out after 15 seconds");
+	await vi.advanceTimersByTimeAsync(15_000);
+	await timedOut;
+	expect(deleteFromLibrary).not.toHaveBeenCalled();
+	expect(library.books).toEqual([book]);
+
+	finishDelete({ status: 200 });
+	await Promise.resolve();
+	await Promise.resolve();
+	expect(deleteFromLibrary).not.toHaveBeenCalled();
+	expect(library.books).toEqual([book]);
+});
+
 it("permanently removes a missing local entry while keeping its other vault state untouched", async () => {
 	const book: Book = { id: "12345678-1234-1234-1234-123456789abc", source: "local", title: "Missing",
 		category: "Test", sizeBytes: 100, format: "pdf", readUrl: "file:///books/missing.pdf", availability: "missing",
@@ -301,6 +398,31 @@ it("prepares the reference while checking the PDF and waits for both before open
 	respond({ status: 200, headers: { "content-type": "application/pdf" } });
 	await opening;
 	expect(openFile).toHaveBeenCalledExactlyOnceWith(file, { active: true });
+});
+
+it("does not open a remote PDF after its HEAD request times out, even if it responds later", async () => {
+	vi.useFakeTimers();
+	const book = { id: "12345678-1234-1234-1234-123456789abc", readUrl: "https://library.example/book.pdf", availability: "available" };
+	const file = { path: referencePath(book.id) };
+	let finishRequest!: (value: unknown) => void;
+	requestUrl.mockReturnValue(new Promise(resolve => { finishRequest = resolve; }));
+	const ensureReference = vi.fn().mockResolvedValue(file);
+	const openFile = vi.fn().mockResolvedValue(undefined);
+	const library = new LibraryPlugin({} as never, {} as never);
+	Object.assign(library, {
+		books: [book], app: { workspace: { getLeaf: () => ({ openFile }) } },
+		storage: { personals: () => new Map(), folderReference: () => undefined, ensureReference },
+	});
+	const opening = library.openBook(book as Parameters<LibraryPlugin["openBook"]>[0]);
+	const timedOut = expect(opening).rejects.toThrow("timed out after 15 seconds");
+	await vi.advanceTimersByTimeAsync(15_000);
+	await timedOut;
+	expect(openFile).not.toHaveBeenCalled();
+
+	finishRequest({ status: 200, headers: { "content-type": "application/pdf" } });
+	await Promise.resolve();
+	await Promise.resolve();
+	expect(openFile).not.toHaveBeenCalled();
 });
 
 it("saves a settled PDF++ page once and preserves progress when the reader reopens at page one", async () => {

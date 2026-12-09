@@ -8,14 +8,69 @@ export class CatalogPendingError extends Error {}
 const MAX_CATALOG_PAGES = 500;
 const MAX_CATALOG_BOOKS = 50_000;
 const CATALOG_TIMEOUT_MS = 60_000;
+const REMOTE_REQUEST_TIMEOUT_MS = 15_000;
+const MAX_PENDING_REMOTE_REQUESTS = 4;
+// Obsidian's requestUrl has no abort signal, so a timeout releases the caller but not the transport.
+const REMOTE_REQUEST_TIMEOUT_MESSAGE = "Remote request timed out after 15 seconds. "
+	+ "Obsidian does not cancel this request; retry after it finishes.";
+
+type RemoteResponse = Awaited<ReturnType<typeof requestUrl>>;
+const pendingRequests = new Map<string, Set<Promise<RemoteResponse>>>();
+const timedOutOrigins = new Set<string>();
 
 type CatalogRequest = (path: string, method?: string, headers?: Record<string, string>) => ReturnType<typeof requestServer>;
 
-async function requestServer(origin: string, path: string, method = "GET", headers?: Record<string, string>) {
+async function requestServer(
+	origin: string,
+	path: string,
+	method = "GET",
+	headers?: Record<string, string>,
+	timeoutMs = REMOTE_REQUEST_TIMEOUT_MS,
+	timeoutMessage = REMOTE_REQUEST_TIMEOUT_MESSAGE,
+) {
+	const requestOrigin = new URL(origin).origin;
+	if (timedOutOrigins.has(requestOrigin)) {
+		throw new Error("A previous request to this server is still pending after a timeout. Retry after it finishes.");
+	}
+	const pending = [...pendingRequests.values()].reduce((total, requests) => total + requests.size, 0);
+	if (pending >= MAX_PENDING_REMOTE_REQUESTS) {
+		throw new Error("Too many remote requests are still pending. Wait for them to finish before retrying.");
+	}
+	const request = Promise.resolve().then(() => requestUrl({
+		url: new URL(path, origin).href,
+		...(method !== "GET" ? { method } : {}),
+		...(headers ? { headers } : {}),
+		throw: false,
+	}));
+	const requests = pendingRequests.get(requestOrigin) ?? new Set<Promise<RemoteResponse>>();
+	requests.add(request);
+	pendingRequests.set(requestOrigin, requests);
+	const release = () => {
+		const current = pendingRequests.get(requestOrigin);
+		current?.delete(request);
+		if (!current?.size) {
+			pendingRequests.delete(requestOrigin);
+			timedOutOrigins.delete(requestOrigin);
+		}
+	};
+	void request.then(release, release);
+	let timer: number | undefined;
+	const timeoutError = new Error(timeoutMessage);
 	try {
-		return await requestUrl({ url: origin + path, ...(method !== "GET" ? { method } : {}), ...(headers ? { headers } : {}), throw: false });
-	} catch {
+		return await Promise.race([
+			request,
+			new Promise<never>((_, reject) => {
+				timer = window.setTimeout(() => {
+					timedOutOrigins.add(requestOrigin);
+					reject(timeoutError);
+				}, timeoutMs);
+			}),
+		]);
+	} catch (error) {
+		if (error === timeoutError) throw error;
 		throw new Error(`Could not reach the library server. Open ${origin}/health on this device and check access to the private network and whether the device trusts the HTTPS certificate.`);
+	} finally {
+		window.clearTimeout(timer);
 	}
 }
 
@@ -68,7 +123,8 @@ async function fetchCatalog(origin: string, request: CatalogRequest): Promise<{ 
 }
 
 async function checkPDF(url: string): Promise<void> {
-	const response = await requestUrl({ url, method: "HEAD", throw: false });
+	const response = await requestServer(new URL(url).origin, url, "HEAD", undefined, REMOTE_REQUEST_TIMEOUT_MS,
+		"PDF availability check timed out after 15 seconds. Obsidian does not cancel this request; retry after it finishes.");
 	if (response.status === 404) throw new Error("Book not found on the server.");
 	if (response.status === 415) throw new Error("The file is incompatible with the PDF reader.");
 	if (response.status === 401 || response.status === 403) throw new Error("PDF access is unavailable on this network.");
@@ -89,19 +145,10 @@ export class RemoteLibraryProvider implements LibraryProvider<{ version: string;
 		const remaining = this.deadline - performance.now();
 		const timeoutError = new Error("Catalog synchronization timed out after 60 seconds. Try refreshing the library again.");
 		if (remaining <= 0) throw timeoutError;
-		let timer: number | undefined;
-		try {
-			const response = await Promise.race([
-				requestServer(this.origin, path, method, headers),
-				new Promise<never>((_, reject) => {
-					timer = window.setTimeout(() => reject(timeoutError), remaining);
-				}),
-			]);
-			if (performance.now() >= this.deadline) throw timeoutError;
-			return response;
-		} finally {
-			window.clearTimeout(timer);
-		}
+		const response = await requestServer(this.origin, path, method, headers, Math.min(REMOTE_REQUEST_TIMEOUT_MS, remaining),
+			remaining <= REMOTE_REQUEST_TIMEOUT_MS ? timeoutError.message : REMOTE_REQUEST_TIMEOUT_MESSAGE);
+		if (performance.now() >= this.deadline) throw timeoutError;
+		return response;
 	};
 
 	ownsReference(id: string, url: string): boolean {
