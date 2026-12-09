@@ -89,18 +89,18 @@ export class RemoteLibraryProvider implements LibraryProvider<{ version: string;
 		const remaining = this.deadline - performance.now();
 		const timeoutError = new Error("Catalog synchronization timed out after 60 seconds. Try refreshing the library again.");
 		if (remaining <= 0) throw timeoutError;
-		let timer: ReturnType<typeof setTimeout> | undefined;
+		let timer: number | undefined;
 		try {
 			const response = await Promise.race([
 				requestServer(this.origin, path),
 				new Promise<never>((_, reject) => {
-					timer = setTimeout(() => reject(timeoutError), remaining);
+					timer = window.setTimeout(() => reject(timeoutError), remaining);
 				}),
 			]);
 			if (performance.now() >= this.deadline) throw timeoutError;
 			return response;
 		} finally {
-			clearTimeout(timer);
+			window.clearTimeout(timer);
 		}
 	};
 
@@ -120,3 +120,4 @@ export class RemoteLibraryProvider implements LibraryProvider<{ version: string;
 		return checkPDF(url);
 	}
 }
+
