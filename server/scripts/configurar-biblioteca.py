@@ -14,6 +14,20 @@ from datetime import datetime
 
 
 PROJECT = Path(__file__).resolve().parents[2]
+
+
+class ConfigurationRollbackError(RuntimeError):
+    """Indica que a configuração falhou e a recuperação também falhou."""
+
+    def __init__(self, original_error: Exception, recovery_error: Exception) -> None:
+        self.original_error = original_error
+        self.recovery_error = recovery_error
+        super().__init__(
+            "A configuração falhou e a recuperação também falhou: "
+            f"falha original: {original_error}; falha da recuperação: {recovery_error}"
+        )
+
+
 CHECK_PDFS = """test -r /books && test -x /books
 unreadable=$(find /books -type f -iname '*.pdf' -exec sh -c 'for pdf do test -r "$pdf" || printf "."; done' sh {} +)
 test -z "$unreadable" || { echo "O container não consegue ler todos os PDFs." >&2; exit 1; }"""
@@ -111,9 +125,12 @@ def configure(target: Path) -> None:
         os.replace(staged, env_file)
         try:
             compose(env_file, "up", "-d", "--no-build")
-        except subprocess.CalledProcessError:
+        except subprocess.CalledProcessError as original_error:
             os.replace(backup, env_file)
-            compose(env_file, "up", "-d", "--no-build")
+            try:
+                compose(env_file, "up", "-d", "--no-build")
+            except subprocess.CalledProcessError as recovery_error:
+                raise ConfigurationRollbackError(original_error, recovery_error) from recovery_error
             raise
     finally:
         staged.unlink(missing_ok=True)
@@ -127,7 +144,7 @@ def main() -> None:
         target = local_directory(args.pasta if args.pasta is not None else input("Pasta dos PDFs: "))
         print(f"Pasta no Linux: {target}", flush=True)
         configure(target)
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, subprocess.CalledProcessError, ConfigurationRollbackError) as error:
         parser.exit(1, f"Não foi possível configurar a pasta: {error}\n")
     print("Pasta configurada. Aguarde a indexação e clique em Atualizar no Obsidian.")
 
