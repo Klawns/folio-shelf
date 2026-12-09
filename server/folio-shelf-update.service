@@ -1,0 +1,10 @@
+[Unit]
+Description=Update the Folio Shelf server container
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/default/folio-shelf-update
+ExecStart=/usr/local/sbin/folio-shelf-update
+TimeoutStartSec=10min
