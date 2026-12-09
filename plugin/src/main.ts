@@ -1,27 +1,14 @@
 import { Notice, Platform, Plugin, PluginSettingTab, TFile, WorkspaceLeaf } from "obsidian";
 import { DataMigration, UseExistingLibrary, moveLibraryData, pendingMigration, planMigration, saveMigration } from "./migration";
-import { Book, Progress, endpoint, hasConflict, idPattern, progressHeads, studyFolder } from "./model";
+import { Book, Progress, endpoint, idPattern, progressHeads, studyFolder } from "./model";
 import type { LocalLibraryProvider } from "./local";
 import { RemoteLibraryProvider } from "./remote";
 import { LibraryStorage, Personal } from "./storage";
 import { BookDetailsView, DETAILS_VIEW, LibraryView, VIEW, renderLibrarySettings } from "./view";
-
-interface PDFViewer {
-	currentPageNumber: number;
-	pdfDocument?: object;
-}
+import { PDFPlusAdapter } from "./pdf-plus";
+import { PageSample, capturePage } from "./progress-capture";
 
 const LOCAL_FOLDER_KEY = "obsidian-library-local-folder";
-
-interface PageSample {
-	viewer: PDFViewer;
-	document: object;
-	bookId: string;
-	page: number;
-	since: number;
-	handled: boolean;
-	moved: boolean;
-}
 
 export default class LibraryPlugin extends Plugin {
 	storage!: LibraryStorage;
@@ -56,6 +43,7 @@ export default class LibraryPlugin extends Plugin {
 	private regenerateAgain = false;
 	private pageSample?: PageSample;
 	private savingViewerPage = false;
+	private readonly pdfPlus = new PDFPlusAdapter();
 
 	async onload(): Promise<void> {
 		const settings = await this.loadData();
@@ -468,36 +456,18 @@ export default class LibraryPlugin extends Plugin {
 		if (this.migrating || this.dataMigration) return;
 		const path = this.app.workspace.getActiveFile()?.path;
 		if (!path?.endsWith(".pdf")) return;
-		const pdfPlus = (window as Window & { pdfPlus?: { lib?: {
-			getPDFView?(activeOnly: boolean): { file?: { path: string } } | null;
-			getPDFViewer?(activeOnly: boolean): PDFViewer | undefined;
-		} } }).pdfPlus?.lib;
-		if (pdfPlus?.getPDFView?.(true)?.file?.path !== path) return;
-		const viewer = pdfPlus.getPDFViewer?.(true);
-		const page = viewer?.currentPageNumber;
-		const document = viewer?.pdfDocument;
-		if (!viewer || !document || typeof page !== "number" || !Number.isSafeInteger(page) || page < 1) return;
-		const previous = this.pageSample;
-		if (previous?.viewer === viewer && previous.document === document && previous.page === page && previous.handled) return;
+		const observation = this.pdfPlus.observe(path);
+		if (!observation) return;
 		const book = this.activeBook();
-		if (!book || (book.pageCount && page > book.pageCount)) return;
-		const sameDocument = previous?.viewer === viewer && previous.document === document && previous.bookId === book.id;
-		if (!sameDocument || previous.page !== page) {
-			this.pageSample = { viewer, document, bookId: book.id, page, since: Date.now(), handled: false, moved: sameDocument };
-			return;
-		}
-		if (Date.now() - previous.since < 2000 || this.savingViewerPage) return;
+		if (!book || (book.pageCount && observation.page > book.pageCount)) return;
 		const heads = progressHeads(this.storage.progress().get(book.id) ?? []);
-		const current = heads[0];
-		if (hasConflict(heads) || current?.completed || page === (current?.page ?? 1)
-			|| (!previous.moved && page < (current?.page ?? 1))) {
-			previous.handled = true;
-			return;
-		}
+		const decision = capturePage(this.pageSample, { ...observation, bookId: book.id }, heads, Date.now());
+		this.pageSample = decision.sample;
+		if (!decision.save || this.savingViewerPage) return;
 		this.savingViewerPage = true;
 		try {
-			await this.record(book, page, false, heads);
-			previous.handled = true;
+			await this.record(book, observation.page, false, heads);
+			decision.sample.handled = true;
 		} finally {
 			this.savingViewerPage = false;
 		}
