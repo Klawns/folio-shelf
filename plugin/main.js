@@ -32,7 +32,7 @@ function endpoint(value) {
 function validateBook(value, origin) {
   if (!value || typeof value !== "object") return false;
   const entry = value;
-  return typeof entry.id === "string" && idPattern.test(entry.id) && entry.source === void 0 && typeof entry.title === "string" && typeof entry.category === "string" && (entry.author === void 0 || typeof entry.author === "string") && (entry.coverUrl === void 0 || entry.coverUrl === origin + "/api/v1/books/" + entry.id + "/cover") && (entry.pageCount === void 0 || Number.isSafeInteger(entry.pageCount) && entry.pageCount > 0) && Number.isSafeInteger(entry.sizeBytes) && entry.sizeBytes >= 0 && typeof entry.etag === "string" && typeof entry.lastModified === "string" && entry.format === "pdf" && (entry.availability === "available" || entry.availability === "missing") && entry.readUrl === origin + "/api/v1/books/" + entry.id + "/file" && new TextEncoder().encode(entry.readUrl).length <= 300;
+  return typeof entry.id === "string" && idPattern.test(entry.id) && entry.source === void 0 && typeof entry.title === "string" && typeof entry.category === "string" && (entry.author === void 0 || typeof entry.author === "string") && (entry.coverUrl === void 0 || entry.coverUrl === origin + "/api/v1/books/" + entry.id + "/cover") && (entry.pageCount === void 0 || Number.isSafeInteger(entry.pageCount) && entry.pageCount > 0) && (entry.missingSince === void 0 || entry.availability === "missing" && Number.isFinite(Date.parse(entry.missingSince))) && Number.isSafeInteger(entry.sizeBytes) && entry.sizeBytes >= 0 && typeof entry.etag === "string" && typeof entry.lastModified === "string" && entry.format === "pdf" && (entry.availability === "available" || entry.availability === "missing") && entry.readUrl === origin + "/api/v1/books/" + entry.id + "/file" && new TextEncoder().encode(entry.readUrl).length <= 300;
 }
 function validBooks(value, origin) {
   return Array.isArray(value) && value.every((book) => validateBook(book, origin)) && new Set(value.map((book) => book.id)).size === value.length;
@@ -389,8 +389,8 @@ var LibraryStorage = class {
     await this.removeReferences((id) => id === book.id && this.isHidden(id), (_, url) => url === book.readUrl);
   }
   reconcileReferences(books, ownsReference) {
-    const available = new Set(books.filter((book) => book.availability === "available").map((book) => book.id));
-    return this.write(() => this.removeReferences((id) => this.isHidden(id) || !available.has(id), ownsReference));
+    const catalogIds = new Set(books.map((book) => book.id));
+    return this.write(() => this.removeReferences((id) => this.isHidden(id) || !catalogIds.has(id), ownsReference));
   }
   reconcileHiddenReferences(books) {
     const urls = new Map(books.map((book) => [book.id, book.readUrl]));
@@ -975,13 +975,13 @@ var RemoteLibraryProvider = class {
         const response = await Promise.race([
           requestServer(this.origin, path),
           new Promise((_, reject) => {
-            timer = setTimeout(() => reject(timeoutError), remaining);
+            timer = window.setTimeout(() => reject(timeoutError), remaining);
           })
         ]);
         if (performance.now() >= this.deadline) throw timeoutError;
         return response;
       } finally {
-        clearTimeout(timer);
+        window.clearTimeout(timer);
       }
     });
   }
@@ -1006,7 +1006,6 @@ init_model();
 // local-typescript:src/settings.ts
 var import_obsidian5 = require("obsidian");
 init_model();
-var collator = new Intl.Collator("en", { sensitivity: "base", numeric: true });
 function showChoiceMenu(button, options, value, select, left = false) {
   const menu = new import_obsidian5.Menu();
   for (const [key, label] of options) {
@@ -1109,7 +1108,7 @@ function renderLibrarySourceSettings(container, plugin, onSuccess) {
         if (plugin.error) return setState(plugin.connected ? "warning" : "error", plugin.error);
         if (plugin.connected) {
           const books = plugin.books.length + (plugin.books.length === 1 ? " book" : " books");
-          return onSuccess ? setState("connected", "Connected", books + " available", "circle-check") : setState("connected", "Connected \xB7 " + books);
+          return onSuccess ? setState("connected", "Connected", books + " available", "circle-check") : setState("connected", "Connected \xC2\xB7 " + books);
         }
         setState("error", "Unavailable");
       };
@@ -1237,7 +1236,7 @@ var PAGE_SIZE = 10;
 var unreadProgress = readingProgress([]);
 var STATUSES = [["", "All statuses"], ["reading", "Reading"], ["new", "Unread"], ["done", "Finished"], ["favorite", "Favorites"]];
 var SORTS = [["title", "Title"], ["author", "Author"], ["reading", "Last read"], ["added", "Recently added"]];
-var collator2 = new Intl.Collator("en", { sensitivity: "base", numeric: true });
+var collator = new Intl.Collator("en", { sensitivity: "base", numeric: true });
 var normalize = (value) => value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase("en");
 var LibraryView = class extends import_obsidian6.ItemView {
   constructor(leaf, plugin) {
@@ -1373,7 +1372,7 @@ var LibraryView = class extends import_obsidian6.ItemView {
     };
   }
   updateFilters() {
-    const categories = [...new Set(this.books.map((book) => this.categoryFor(book)))].sort(collator2.compare);
+    const categories = [...new Set(this.books.map((book) => this.categoryFor(book)))].sort(collator.compare);
     if (this.category && !categories.includes(this.category)) this.category = "";
     this.syncFilters(categories);
   }
@@ -1493,8 +1492,8 @@ var LibraryView = class extends import_obsidian6.ItemView {
       const matchesStatus = !this.status || (this.status === "favorite" ? this.personals.get(book.id)?.favorite : this.progressFor(book).status === this.status);
       return matchesStatus && normalize(this.title(book) + " " + (book.author ?? "")).includes(query);
     }).sort((a, b) => {
-      const order = this.sort === "author" ? collator2.compare(a.author ?? "", b.author ?? "") : this.sort === "reading" ? this.progressFor(b).lastRead.localeCompare(this.progressFor(a).lastRead) : this.sort === "added" ? (this.plugin.addedAt[b.id] ?? 0) - (this.plugin.addedAt[a.id] ?? 0) : 0;
-      return order || collator2.compare(this.title(a), this.title(b));
+      const order = this.sort === "author" ? collator.compare(a.author ?? "", b.author ?? "") : this.sort === "reading" ? this.progressFor(b).lastRead.localeCompare(this.progressFor(a).lastRead) : this.sort === "added" ? (this.plugin.addedAt[b.id] ?? 0) - (this.plugin.addedAt[a.id] ?? 0) : 0;
+      return order || collator.compare(this.title(a), this.title(b));
     });
     this.resultCount.setText(String(filtered.length));
     const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
@@ -1970,7 +1969,7 @@ var LibraryView = class extends import_obsidian6.ItemView {
 };
 function chooseVaultPath(plugin, folders2, onSelect, onClose) {
   const options = folders2 ? plugin.app.vault.getAllFolders() : plugin.app.vault.getMarkdownFiles();
-  const paths = options.map((file) => file.path).sort(collator2.compare);
+  const paths = options.map((file) => file.path).sort(collator.compare);
   const picker = new class extends import_obsidian6.SuggestModal {
     getSuggestions(query) {
       return paths.filter((path) => normalize(path).includes(normalize(query.trim())));
@@ -2441,8 +2440,29 @@ function capturePage(previous, observation, heads, now) {
   return { sample: previous, save: true };
 }
 
+// local-typescript:src/missing.ts
+var MISSING_RETENTION_MS = 7 * 24 * 60 * 60 * 1e3;
+function pausedDuration(lastSuccessfulScan, pausedAt, now, interval) {
+  if (pausedAt !== void 0) return Math.max(0, now - pausedAt);
+  if (lastSuccessfulScan === void 0 || now - lastSuccessfulScan <= interval * 2) return 0;
+  return Math.max(0, now - (lastSuccessfulScan + interval));
+}
+function reconcileMissingBooks(current, previous, now, pausedFor) {
+  const found = new Set(current.map((book) => book.id));
+  const books = current.map((book) => ({ ...book, availability: "available", missingSince: void 0 }));
+  for (const old of previous) {
+    if (found.has(old.id)) continue;
+    const previousMissingSince = old.availability === "missing" && old.missingSince ? Date.parse(old.missingSince) : Number.NaN;
+    const missingSince = Number.isFinite(previousMissingSince) ? previousMissingSince + pausedFor : now;
+    if (now - missingSince >= MISSING_RETENTION_MS) continue;
+    books.push({ ...old, availability: "missing", missingSince: new Date(missingSince).toISOString() });
+  }
+  return books;
+}
+
 // local-typescript:src/main.ts
 var LOCAL_FOLDER_KEY = "obsidian-library-local-folder";
+var LOCAL_SCAN_INTERVAL_MS = 3e4;
 var LibraryPlugin = class extends import_obsidian8.Plugin {
   constructor() {
     super(...arguments);
@@ -2698,15 +2718,39 @@ var LibraryPlugin = class extends import_obsidian8.Plugin {
   localIdentitiesKey(folder) {
     return "obsidian-library-local-identities:" + folder;
   }
+  localCatalogKey(folder) {
+    return "obsidian-library-local-catalog:" + folder;
+  }
+  localCatalogSnapshot(folder) {
+    const value = this.app.loadLocalStorage(this.localCatalogKey(folder));
+    if (!value || typeof value !== "object") return;
+    const snapshot = value;
+    if (!Array.isArray(snapshot.books) || !Number.isFinite(snapshot.lastSuccessfulScan)) return;
+    return {
+      books: snapshot.books,
+      lastSuccessfulScan: snapshot.lastSuccessfulScan,
+      pausedAt: Number.isFinite(snapshot.pausedAt) ? snapshot.pausedAt : void 0
+    };
+  }
+  pauseLocalCatalog(folder) {
+    const previous = this.localCatalogSnapshot(folder);
+    if (!previous || previous.pausedAt !== void 0) return;
+    this.app.saveLocalStorage(this.localCatalogKey(folder), { ...previous, pausedAt: Date.now() });
+  }
   async publishLocalCatalog(provider, state) {
+    const now = Date.now();
+    const previous = this.localCatalogSnapshot(state.folder);
+    const pausedFor = pausedDuration(previous?.lastSuccessfulScan, previous?.pausedAt, now, LOCAL_SCAN_INTERVAL_MS);
+    const books = reconcileMissingBooks(state.books, previous?.books ?? [], now, pausedFor);
+    this.app.saveLocalStorage(this.localCatalogKey(state.folder), { books, lastSuccessfulScan: now });
     const key = this.localIdentitiesKey(state.folder);
     if (JSON.stringify(this.app.loadLocalStorage(key)) !== JSON.stringify(state.identities)) {
       this.app.saveLocalStorage(key, state.identities);
     }
-    this.setBooks(state.books);
-    await this.reconcileReferences(state.books, (id, url) => provider.ownsReference(state.folder, id, url));
+    this.setBooks(books);
+    await this.reconcileReferences(books, (id, url) => provider.ownsReference(state.folder, id, url));
     try {
-      await this.storage.retargetLocalReferences(state.books, (id) => provider.previousURLs(id));
+      await this.storage.retargetLocalReferences(books, (id) => provider.previousURLs(id));
     } catch {
       this.error = "Could not update some moved PDF references. Refresh the library to retry.";
     }
@@ -2750,6 +2794,7 @@ var LibraryPlugin = class extends import_obsidian8.Plugin {
       if (this.stopped) return;
       await this.publishLocalCatalog(provider, state);
     } catch (error) {
+      this.pauseLocalCatalog(folder);
       this.connected = false;
       this.error = error instanceof Error ? error.message : "Could not scan the PDF folder.";
     } finally {
@@ -3128,4 +3173,3 @@ var LibrarySettings = class extends import_obsidian8.PluginSettingTab {
     }];
   }
 };
-

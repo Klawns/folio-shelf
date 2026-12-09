@@ -29,6 +29,58 @@ type service struct {
 	pdfWork   chan struct{}
 }
 
+type scanState struct {
+	LastSuccessful time.Time `json:"lastSuccessful,omitempty"`
+	PausedAt       time.Time `json:"pausedAt,omitempty"`
+}
+
+func loadScanState(name string) scanState {
+	data, err := os.ReadFile(name)
+	if err != nil {
+		return scanState{}
+	}
+	var state scanState
+	if json.Unmarshal(data, &state) != nil {
+		return scanState{}
+	}
+	return state
+}
+
+func saveScanState(name string, state scanState) error {
+	if err := os.MkdirAll(filepath.Dir(name), 0750); err != nil {
+		return err
+	}
+	data, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	temp, err := os.CreateTemp(filepath.Dir(name), ".scan-state-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(temp.Name())
+	if _, err = temp.Write(data); err == nil {
+		err = temp.Sync()
+	}
+	if closeErr := temp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(temp.Name(), name)
+}
+
+func pausedDuration(state scanState, now time.Time, interval time.Duration) time.Duration {
+	if !state.PausedAt.IsZero() {
+		return max(0, now.Sub(state.PausedAt))
+	}
+	if state.LastSuccessful.IsZero() || now.Sub(state.LastSuccessful) <= interval*2 {
+		return 0
+	}
+	return max(0, now.Sub(state.LastSuccessful.Add(interval)))
+}
+
 func (s *service) openRoot() (*os.Root, error) {
 	root, err := os.OpenRoot(s.root)
 	if err != nil {
@@ -247,14 +299,18 @@ func main() {
 		s.catalog.Store(&previous)
 		s.ready.Store(true)
 	}
+	scanStatePath := filepath.Join(filepath.Dir(indexPath), "scan-state.json")
+	state := loadScanState(scanStatePath)
 	go func() {
 		tick := time.NewTicker(interval)
 		defer tick.Stop()
 		for {
+			scanStarted := time.Now()
+			pausedFor := pausedDuration(state, scanStarted, interval)
 			root, err := s.openRoot()
 			if err == nil {
 				var next index
-				next, err = scan(root, previous, publicURL)
+				next, err = scanAfter(root, previous, publicURL, scanStarted, pausedFor)
 				if err == nil {
 					// Reopen the configured path before committing in case the drive disappeared.
 					var mounted *os.Root
@@ -277,9 +333,20 @@ func main() {
 					s.catalog.Store(&next)
 					s.ready.Store(true)
 					previous = s.enrich(previous, indexPath, infoTool, coverTool)
+					state = scanState{LastSuccessful: time.Now()}
+					if saveErr := saveScanState(scanStatePath, state); saveErr != nil {
+						state = scanState{LastSuccessful: time.Now(), PausedAt: time.Now()}
+						log.Print("could not persist catalog scan state")
+					}
 				}
 			}
 			if err != nil {
+				if state.PausedAt.IsZero() {
+					state.PausedAt = time.Now()
+				}
+				if saveErr := saveScanState(scanStatePath, state); saveErr != nil {
+					log.Print("could not persist paused catalog scan state")
+				}
 				s.ready.Store(false)
 				log.Print("catalog scan failed; previous catalog retained")
 			}
@@ -289,4 +356,3 @@ func main() {
 	server := &http.Server{Addr: address, Handler: s.routes(os.Getenv("LIBRARY_PDF_ORIGIN")), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
 	log.Fatal(server.ListenAndServe())
 }
-

@@ -13,6 +13,7 @@ export interface Book {
 	format: "pdf";
 	readUrl: string;
 	availability: "available" | "missing";
+	missingSince?: string;
 	etag: string;
 	lastModified: string;
 	pageCount?: number;
@@ -47,6 +48,7 @@ function validateBook(value: unknown, origin: string): value is Book {
 		&& (entry.author === undefined || typeof entry.author === "string")
 		&& (entry.coverUrl === undefined || entry.coverUrl === origin + "/api/v1/books/" + entry.id + "/cover")
 		&& (entry.pageCount === undefined || (Number.isSafeInteger(entry.pageCount) && entry.pageCount > 0))
+		&& (entry.missingSince === undefined || (entry.availability === "missing" && Number.isFinite(Date.parse(entry.missingSince))))
 		&& Number.isSafeInteger(entry.sizeBytes) && entry.sizeBytes! >= 0
 		&& typeof entry.etag === "string" && typeof entry.lastModified === "string"
 		&& entry.format === "pdf" && (entry.availability === "available" || entry.availability === "missing")
