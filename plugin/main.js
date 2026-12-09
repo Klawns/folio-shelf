@@ -3102,8 +3102,30 @@ var LibrarySettings = class extends import_obsidian8.PluginSettingTab {
     super(library.app, library);
     this.library = library;
   }
-  display() {
-    this.containerEl.empty();
-    renderLibrarySettings(this.containerEl, this.library);
+  getSettingDefinitions() {
+    return [{
+      type: "group",
+      heading: "Folio Shelf",
+      items: [{
+        name: "Library settings",
+        desc: "Manage your library source, data storage, study notes and appearance.",
+        aliases: [
+          "Storage location",
+          "PDF folder",
+          "Server address",
+          "Library data folder",
+          "Notes folder",
+          "Note template",
+          "Default view",
+          "Cover size",
+          "Show reading progress"
+        ],
+        render: (setting) => {
+          setting.settingEl.empty();
+          renderLibrarySettings(setting.settingEl, this.library);
+        }
+      }]
+    }];
   }
 };
+
