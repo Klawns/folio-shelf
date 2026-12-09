@@ -200,6 +200,12 @@ func scan(root *os.Root, previous index, origin string) (index, error) {
 			}
 			current.Author, current.PageCount = old.Author, old.PageCount
 			current.HasGeneratedCover = old.HasGeneratedCover || (old.CoverURL != "" && !old.HasSidecar)
+			// Older enrichers persisted both markers even when Poppler failed. Reopen
+			// those entries so the next scheduled scan can recover them.
+			if current.CoverVersion == coverVersion && !current.HasGeneratedCover && !current.HasSidecar {
+				current.MetadataScanned = false
+				current.CoverVersion = 0
+			}
 		}
 		if current.HasSidecar || current.HasGeneratedCover {
 			current.CoverURL = strings.TrimSuffix(current.ReadURL, "/file") + "/cover"

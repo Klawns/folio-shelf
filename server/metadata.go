@@ -26,6 +26,8 @@ type limitedOutput struct {
 	limit int
 }
 
+var runPDFTool = pdfTool
+
 func (o *limitedOutput) Write(data []byte) (int, error) {
 	if len(data) > o.limit-o.Len() {
 		return 0, errors.New("PDF tool output limit exceeded")
@@ -164,12 +166,14 @@ func (s *service) enrichBook(root *os.Root, entry *record, infoTool, coverTool s
 		s.pdfWork <- struct{}{}
 		defer func() { <-s.pdfWork }()
 	}
+	changed := false
 	if !entry.MetadataScanned {
-		output, err := pdfTool(file, infoTool, 64<<10, "-enc", "UTF-8")
+		output, err := runPDFTool(file, infoTool, 64<<10, "-enc", "UTF-8")
 		if err == nil {
 			applyPDFInfo(entry, output)
+			entry.MetadataScanned = true
+			changed = true
 		}
-		entry.MetadataScanned = true
 	}
 	if coverTool != "" && entry.CoverVersion != coverVersion {
 		if path := generatedCoverPath(s.covers, entry.Hash, 1); path != "" && entry.PageCount > 0 {
@@ -179,11 +183,12 @@ func (s *service) enrichBook(root *os.Root, entry *record, infoTool, coverTool s
 			if _, err := os.Stat(path); err == nil {
 				entry.HasGeneratedCover = true
 				entry.CoverURL = strings.TrimSuffix(entry.ReadURL, "/file") + "/cover"
+				entry.CoverVersion = coverVersion
+				changed = true
 			}
 		}
-		entry.CoverVersion = coverVersion
 	}
-	return true
+	return changed
 }
 
 func (s *service) openBookFile(root *os.Root, entry record) (*os.File, error) {
@@ -206,7 +211,7 @@ func (s *service) openBookFile(root *os.Root, entry record) (*os.File, error) {
 
 func renderCover(file *os.File, tool, path string, page int) error {
 	target := strconv.Itoa(page)
-	output, err := pdfTool(file, tool, maxCoverSize, "-f", target, "-l", target, "-scale-to", coverPixels, "-singlefile", "-jpeg")
+	output, err := runPDFTool(file, tool, maxCoverSize, "-f", target, "-l", target, "-scale-to", coverPixels, "-singlefile", "-jpeg")
 	if err != nil {
 		return err
 	}
