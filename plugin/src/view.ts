@@ -4,6 +4,7 @@ import type { UseExistingLibrary } from "./migration";
 import { Book, Progress, endpoint, readingProgress, studyFolder } from "./model";
 import { CatalogPendingError } from "./remote";
 import type { Personal } from "./storage";
+import { renderLibrarySourceSettings } from "./settings";
 
 export const VIEW = "folio-shelf";
 export const DETAILS_VIEW = "folio-shelf-details";
@@ -524,7 +525,7 @@ export class LibraryView extends ItemView {
 		});
 		setIcon(close, "x");
 		close.addEventListener("click", () => modal.close());
-		renderLibrarySettings(modal.contentEl, this.plugin, () => modal.close());
+		renderLibrarySourceSettings(modal.contentEl, this.plugin, () => modal.close());
 		modal.open();
 	}
 
