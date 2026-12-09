@@ -22,8 +22,8 @@ Folio Shelf is not yet listed in the official Community Plugins directory. To in
 
 ### Manual installation
 
-1. Download the ZIP from [GitHub Releases](https://github.com/Klawns/folio-shelf/releases) or [build from source](docs/development.md).
-2. Copy `manifest.json`, `main.js`, and `styles.css` into `.obsidian/plugins/folio-shelf/` inside your vault.
+1. Download `manifest.json`, `main.js`, and `styles.css` individually from [GitHub Releases](https://github.com/Klawns/folio-shelf/releases), or [build from source](docs/development.md).
+2. Copy the three files into `.obsidian/plugins/folio-shelf/` inside your vault.
 3. Reload Obsidian and enable **Folio Shelf** under **Settings → Community plugins**.
 
 ## Getting started
