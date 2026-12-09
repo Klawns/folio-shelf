@@ -1,10 +1,14 @@
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import fixture from "../../contracts/catalog-contract.json";
 import { CatalogPendingError, RemoteLibraryProvider } from "./remote";
 
 const requestUrl = vi.hoisted(() => vi.fn());
 
 vi.mock("obsidian", () => ({ requestUrl }));
+
+beforeEach(() => {
+	vi.stubGlobal("window", globalThis);
+});
 
 it("consumes the shared complete, paginated catalog contract", async () => {
 	const origin = "https://library.example";
@@ -45,3 +49,4 @@ it("restarts the shared contract after a stale cursor", async () => {
 	await expect(new RemoteLibraryProvider("https://library.example").readCatalog())
 		.resolves.toMatchObject({ version: fixture.health.catalogVersion });
 });
+

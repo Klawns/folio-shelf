@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import LibraryPlugin from "./main";
 import { Platform, type TFile } from "obsidian";
 import { type Book, referencePath } from "./model";
@@ -21,6 +21,10 @@ afterEach(() => {
 	requestUrl.mockReset();
 	vi.useRealTimers();
 	vi.unstubAllGlobals();
+});
+
+beforeEach(() => {
+	vi.stubGlobal("window", globalThis);
 });
 
 it("distinguishes a pending catalog from an unreachable server", async () => {
@@ -471,3 +475,4 @@ it("updates the open library on the next remote poll after publication", async (
 		vi.clearAllTimers();
 	}
 });
+
