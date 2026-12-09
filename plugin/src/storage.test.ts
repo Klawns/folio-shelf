@@ -264,6 +264,16 @@ it("waits for recognizable library data before offering to use a synced folder",
 	expect(plugin.storage.root).toBe("Library");
 });
 
+it("ignores malformed migration journals without touching vault data", async () => {
+	const { app, files } = testVault();
+	app.saveLocalStorage("obsidian-library-data-migration", {
+		from: "Library", to: "New", legacy: false, moves: { _state: { phase: "moving" } },
+	});
+	const before = [...files];
+	expect(pendingMigration(app)).toBeUndefined();
+	expect([...files]).toEqual(before);
+});
+
 it("migrates legacy data and resumes when Obsidian closes during a rename", async () => {
 	const { app, addFolder, files, create, content, frontmatter } = testVault();
 	addFolder("Biblioteca");

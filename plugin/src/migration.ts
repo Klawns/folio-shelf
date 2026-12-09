@@ -12,6 +12,21 @@ export interface DataMigration {
 	moves: Record<typeof folders[number], Move>;
 }
 
+function isMove(value: unknown): value is Move {
+	return !!value && typeof value === "object"
+		&& ["absent", "pending", "moving", "done"].includes((value as Move).phase)
+		&& Array.isArray((value as Move).entries)
+		&& (value as Move).entries.every(entry => typeof entry === "string");
+}
+
+function isDataMigration(value: unknown): value is DataMigration {
+	if (!value || typeof value !== "object") return false;
+	const migration = value as DataMigration;
+	return typeof migration.from === "string" && typeof migration.to === "string"
+		&& typeof migration.legacy === "boolean"
+		&& folders.every(folder => isMove(migration.moves?.[folder]));
+}
+
 interface ExistingLibrary {
 	storage: LibraryStorage;
 	sourceHasData: boolean;
@@ -22,7 +37,8 @@ export interface UseExistingLibrary {
 }
 
 export function pendingMigration(app: App): DataMigration | undefined {
-	return app.loadLocalStorage(migrationKey) ?? undefined;
+	const value: unknown = app.loadLocalStorage(migrationKey);
+	return isDataMigration(value) ? value : undefined;
 }
 
 function conflict(path: string): Error {
@@ -76,6 +92,20 @@ export async function planMigration(storage: LibraryStorage, app: App, input: st
 
 export function saveMigration(app: App, move: DataMigration | null): void {
 	app.saveLocalStorage(migrationKey, move);
+}
+
+/** Completes a journaled migration and publishes the destination only after all moves are verified. */
+export async function completeMigration(
+	app: App,
+	storage: LibraryStorage,
+	migration: DataMigration,
+	persist: (storage: LibraryStorage) => Promise<void>,
+): Promise<LibraryStorage> {
+	await moveLibraryData(app, storage, migration);
+	const destination = new LibraryStorage(app, migration.to, migration.legacy);
+	await persist(destination);
+	saveMigration(app, null);
+	return destination;
 }
 
 export async function moveLibraryData(app: App, storage: LibraryStorage, migration: DataMigration): Promise<void> {

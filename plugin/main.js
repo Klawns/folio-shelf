@@ -719,8 +719,17 @@ var LibraryStorage = class {
 // local-typescript:src/migration.ts
 var migrationKey = "obsidian-library-data-migration";
 var folders = ["_state", "_refs"];
+function isMove(value) {
+  return !!value && typeof value === "object" && ["absent", "pending", "moving", "done"].includes(value.phase) && Array.isArray(value.entries) && value.entries.every((entry) => typeof entry === "string");
+}
+function isDataMigration(value) {
+  if (!value || typeof value !== "object") return false;
+  const migration = value;
+  return typeof migration.from === "string" && typeof migration.to === "string" && typeof migration.legacy === "boolean" && folders.every((folder) => isMove(migration.moves?.[folder]));
+}
 function pendingMigration(app) {
-  return app.loadLocalStorage(migrationKey) ?? void 0;
+  const value = app.loadLocalStorage(migrationKey);
+  return isDataMigration(value) ? value : void 0;
 }
 function conflict(path) {
   return new Error("Resolve the library data conflict at " + path + " and try again.");
@@ -768,6 +777,13 @@ async function planMigration(storage, app, input) {
 }
 function saveMigration(app, move) {
   app.saveLocalStorage(migrationKey, move);
+}
+async function completeMigration(app, storage, migration, persist) {
+  await moveLibraryData(app, storage, migration);
+  const destination = new LibraryStorage(app, migration.to, migration.legacy);
+  await persist(destination);
+  saveMigration(app, null);
+  return destination;
 }
 async function moveLibraryData(app, storage, migration) {
   const { from, to, moves } = migration;
@@ -2980,10 +2996,12 @@ var LibraryPlugin = class extends import_obsidian7.Plugin {
         this.dataMigration = migration2;
       }
       const migration = this.dataMigration;
-      await moveLibraryData(this.app, this.storage, migration);
-      const destination = new LibraryStorage(this.app, migration.to, migration.legacy);
-      await this.persistSettings(void 0, destination);
-      saveMigration(this.app, null);
+      const destination = await completeMigration(
+        this.app,
+        this.storage,
+        migration,
+        (value) => this.persistSettings(void 0, value)
+      );
       this.storage = destination;
       this.dataMigration = void 0;
       committed = true;
