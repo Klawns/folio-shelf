@@ -1,6 +1,6 @@
 {
   "name": "folio-shelf",
-  "version": "0.2.37",
+  "version": "0.2.30",
   "private": true,
   "scripts": {
     "build": "tsc --noEmit && node esbuild.config.mjs",
@@ -9,7 +9,7 @@
   },
   "devDependencies": {
     "esbuild": "^0.25.0",
-    "obsidian": "^1.8.7",
+    "obsidian": "^1.13.0",
     "typescript": "^5.8.3",
     "vitest": "^4.1.12"
   }
