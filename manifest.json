@@ -4,6 +4,6 @@
   "version": "0.2.36",
   "minAppVersion": "1.8.0",
   "description": "Browse local or remote PDF libraries, track reading progress, and link study notes.",
-  "author": "Fabricio",
+  "author": "Klawns",
   "isDesktopOnly": false
 }

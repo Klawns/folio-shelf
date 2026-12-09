@@ -1,7 +1,7 @@
 import { build } from "esbuild";
 import { readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { dirname, resolve } from "node:path";
+import { dirname, relative, resolve } from "node:path";
 
 export async function buildPlugin() {
 	const result = await build({
@@ -12,6 +12,7 @@ export async function buildPlugin() {
 		external: ["obsidian", "node:*"],
 		platform: "browser",
 		format: "cjs",
+		legalComments: "none",
 		target: "es2020",
 		outfile: "main.js",
 		tsconfigRaw: {},
@@ -22,10 +23,15 @@ export async function buildPlugin() {
 				bundler.onResolve({ filter: /^\./ }, args => {
 					const directory = args.kind === "entry-point" ? process.cwd() : dirname(args.importer);
 					const source = args.path.endsWith(".ts") ? args.path : args.path + ".ts";
-					return { path: resolve(directory, source), namespace: "local-typescript" };
+					const absolute = resolve(directory, source);
+					return {
+						path: relative(process.cwd(), absolute).replaceAll("\\", "/"),
+						namespace: "local-typescript",
+						pluginData: { absolute },
+					};
 				});
 				bundler.onLoad({ filter: /.*/, namespace: "local-typescript" }, async args => ({
-					contents: await readFile(args.path, "utf8"),
+					contents: await readFile(args.pluginData.absolute, "utf8"),
 					loader: "ts",
 				}));
 			},
@@ -35,7 +41,7 @@ export async function buildPlugin() {
 	for (const [source, input] of Object.entries(result.metafile.inputs)) {
 		for (const dependency of input.imports) {
 			if (!dependency.external || !desktopModules.has(dependency.path)) continue;
-			if (source.replaceAll("\\", "/").endsWith("/src/local.ts")
+			if (source.replaceAll("\\", "/").endsWith("src/local.ts")
 				&& dependency.kind === "require-call" && desktopModules.has(dependency.path)) continue;
 			throw new Error("Unexpected external import in " + source + " of " + dependency.path);
 		}
