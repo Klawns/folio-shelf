@@ -225,7 +225,7 @@ func main() {
 	if ip := net.ParseIP(host); err != nil || ip == nil || !ip.IsLoopback() {
 		log.Fatal("LIBRARY_LISTEN must be loopback")
 	}
-	interval, err := time.ParseDuration(env("LIBRARY_SCAN_INTERVAL", "15m"))
+	interval, err := time.ParseDuration(env("LIBRARY_SCAN_INTERVAL", "1m"))
 	if err != nil || interval < time.Minute {
 		log.Fatal("LIBRARY_SCAN_INTERVAL must be at least one minute")
 	}
@@ -289,3 +289,4 @@ func main() {
 	server := &http.Server{Addr: address, Handler: s.routes(os.Getenv("LIBRARY_PDF_ORIGIN")), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
 	log.Fatal(server.ListenAndServe())
 }
+

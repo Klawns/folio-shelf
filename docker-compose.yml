@@ -17,7 +17,7 @@ services:
       LIBRARY_INDEX: /state/catalog.json
       LIBRARY_LISTEN: 127.0.0.1:8091
       LIBRARY_PUBLIC_URL: ${LIBRARY_PUBLIC_URL:?Defina LIBRARY_PUBLIC_URL}
-      LIBRARY_SCAN_INTERVAL: ${LIBRARY_SCAN_INTERVAL:-15m}
+      LIBRARY_SCAN_INTERVAL: ${LIBRARY_SCAN_INTERVAL:-1m}
       LIBRARY_PDF_ORIGIN: ${LIBRARY_PDF_ORIGIN:-}
       LIBRARY_GENERATE_COVERS: ${LIBRARY_GENERATE_COVERS:-true}
     volumes:
@@ -32,3 +32,4 @@ services:
         target: /state
         bind:
           create_host_path: false
+

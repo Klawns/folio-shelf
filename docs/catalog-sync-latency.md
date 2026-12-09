@@ -1,6 +1,6 @@
 # Remote catalog latency
 
-The server publishes the disk index before processing PDF metadata and covers. Its default scan period is 15 minutes. A remote library that remains open polls every 60 seconds. **Refresh** requests the published catalog immediately. Copying a PDF just after a scan can therefore add nearly 16 minutes of scheduling delay, plus the time spent scanning, persisting and downloading. If enrichment outlasts a server tick, the serial loop can also delay the next scan.
+The server publishes the disk index before processing PDF metadata and covers. Its default scan period is 1 minute. A remote library that remains open polls every 60 seconds. **Refresh** requests the published catalog immediately. Copying a PDF just after a scan can therefore add nearly 2 minutes of scheduling delay, plus the time spent scanning, persisting and downloading. If enrichment outlasts a server tick, the serial loop can also delay the next scan.
 
 ## Repeat the isolated baseline
 
@@ -42,4 +42,5 @@ Each forced version change returned one HTTP 409 and the restarted download was 
 
 ## Target and first adjustment to evaluate
 
-For a continuously open remote library, target a 95th-percentile arrival-to-visible time of **125 seconds** on representative storage with `LIBRARY_SCAN_INTERVAL=1m`. One minute each for the scan and polling windows leaves five seconds for scan, persistence and download when enrichment does not overrun the tick. The baseline identifies the configured scan cadence as the first lever. Compare the one-minute configuration with the 15-minute default before changing deployment settings, and check the extra disk work per hour. If enrichment regularly overruns the shorter interval, measure real Poppler work before changing the scheduling model. Track recurring cursor invalidations with [the pagination contract work](https://github.com/Klawns/folio-shelf/issues/30).
+For a continuously open remote library, target a 95th-percentile arrival-to-visible time of **125 seconds** on representative storage with the default `LIBRARY_SCAN_INTERVAL=1m`. One minute each for the scan and polling windows leaves five seconds for scan, persistence and download when enrichment does not overrun the tick. The shorter default increases disk work compared with the previous 15-minute cadence, so monitor the server when using a large library or slow storage. If enrichment regularly overruns the scan interval, measure real Poppler work before changing deployment settings. Track recurring cursor invalidations with [the pagination contract work](https://github.com/Klawns/folio-shelf/issues/30).
+
