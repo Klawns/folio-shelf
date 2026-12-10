@@ -23,7 +23,7 @@ flowchart TB
 ## Prerequisites
 
 - Linux with Docker Engine running, the Docker Compose plugin, and Python 3.10 or later. The installer uses `sudo` for Docker commands when run as a regular user.
-- A PDF folder on the server and a separate, writable directory for server state. Mount shares hosted on another machine in Linux first. A Samba share hosted on the server can be entered directly and requires Samba's `testparm` command.
+- A PDF folder the server can read. Mount shares hosted on another machine in Linux first.
 - A private HTTPS address with a certificate trusted by your Obsidian devices.
 
 ## Private HTTPS
@@ -41,21 +41,25 @@ You can also use an existing private HTTPS proxy on the host. Forward the root o
 
 ### Docker Compose
 
-Run the installer from the repository root.
+Download and extract `folio-shelf-server-<version>.tar.gz` from [GitHub Releases](https://github.com/Klawns/folio-shelf/releases). For releases without this asset, use the project source. From the extracted directory or repository root, run:
 
 ```sh
 python3 server/scripts/instalar-biblioteca.py
 ```
 
-Enter the absolute Linux path to the PDFs or a local Samba share such as `//linux-host/books`. Enter a state directory outside the PDF folder. If it needs to be created, use an existing parent directory you can write to. Enter the private HTTPS address, such as `https://library.example.ts.net`, and confirm the configuration.
+Enter the absolute Linux path to your PDFs and your private HTTPS address, such as `https://library.example.ts.net`. Press Enter at the state directory prompt to use `state/` next to the Compose file. Review the settings and enter `s` to start the installation.
 
-The installer prepares the `.obsidian-library` marker, downloads the published server image, checks Compose and container access, writes `.env`, and starts the server. It needs write access to the PDF folder if the marker is absent. Compose mounts the PDFs read-only.
+The installer prepares the `.obsidian-library` marker, downloads the published server image, checks Compose and container access, writes `.env`, and starts the server. Each release package pins the image built from that release's commit. The installer needs write access to the PDF folder if the marker is absent. Compose mounts the PDFs read-only.
 
-For manual setup, copy [`.env.example`](../.env.example) to `.env` and set the folder and HTTPS values. Create the marker and give the configured container user read access to the PDFs and marker and write access to the state directory. Run `docker compose up -d --wait` from the repository root. The default image is pinned to the published digest for server 0.2.44. Public images support Linux `amd64` and `arm64`. For a 32-bit ARMv7 host, build the image from source and verify that the host can run it.
+### Advanced Compose configuration
+
+To keep the catalog in a different location, enter an absolute state path outside the PDF folder. Choose a writable parent directory if the state path needs to be created. The installer accepts a Samba share hosted on the same Linux machine, such as `//linux-host/books`, when Samba's `testparm` command is installed.
+
+For manual setup, copy [`.env.example`](../.env.example) to `.env` and set the folder and HTTPS values. Create the marker and give the configured container user read access to the PDFs and marker and write access to the state directory. Run `docker compose up -d --wait` from the directory containing the Compose file. Public images support Linux `amd64` and `arm64`. For a 32-bit ARMv7 host, build the image from source and verify that the host can run it.
 
 ### Native Linux with systemd
 
-Install Go 1.25 or later and Poppler for PDF metadata and cover generation. From the repository root, build and install the binary.
+Use the repository source for native installation. Install Go 1.25 or later and Poppler for PDF metadata and cover generation. From the repository root, build and install the binary.
 
 ```sh
 cd server
@@ -81,7 +85,7 @@ sudo systemctl enable --now obsidian-library
 
 ## Maintenance
 
-Run Compose commands from the repository root. Use `sudo` if your user needs it to access Docker.
+Run Compose commands from the directory containing the Compose file. Use `sudo` if your user needs it to access Docker.
 
 - To change the PDF folder, run `python3 server/scripts/configurar-biblioteca.py` and follow the prompt.
 - After remounting the PDF disk, run `docker compose up -d --force-recreate` to refresh the bind mount.
