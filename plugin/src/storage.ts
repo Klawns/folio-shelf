@@ -4,6 +4,7 @@ import {
 	bookFileName, idPattern, referencePath, studyFolder, validBooks, validProgress,
 } from "./model";
 import { StudyNoteOperations } from "./study-notes";
+import { ReferenceStorage } from "./reference-storage";
 
 interface Snapshot {
 	schema: 1;
@@ -25,8 +26,6 @@ export interface Personal {
 export class LibraryStorage {
 	private recordWrites = new Map<string, Promise<TFile>>();
 	private pendingNotes = new Map<string, Promise<TFile>>();
-	private pendingRefs = new Map<string, Promise<TFile>>();
-	private referenceCleanup = Promise.resolve();
 
 	readonly statePath: string;
 	readonly snapshotPath: string;
@@ -39,6 +38,7 @@ export class LibraryStorage {
 	private readonly progressPath: string;
 	private readonly deletedPath: string;
 	private readonly studyNoteOperations: StudyNoteOperations;
+	private readonly referenceStorage: ReferenceStorage;
 
 	constructor(private app: App, root?: string, legacyLayout?: boolean) {
 		const legacy = legacyLayout ?? (root ? root === LEGACY_ROOT : ["_state", "_refs", "Notas"].some(folder =>
@@ -54,6 +54,15 @@ export class LibraryStorage {
 		const hasLegacyNotes = app.vault.getAbstractFileByPath(legacyNotesPath.slice(0, -1)) instanceof TFolder;
 		this.notesPath = root === LEGACY_ROOT || (legacy && hasLegacyNotes)
 			? legacyNotesPath : this.root + "/Notes/";
+		this.referenceStorage = new ReferenceStorage(
+			app,
+			this.root,
+			this.deletedPath,
+			path => this.ensureFolder(path),
+			() => this.personals(),
+			values => this.folderReference(values),
+			(action) => this.write(action),
+		);
 		this.studyNoteOperations = new StudyNoteOperations({
 			app,
 			ensureFolder: path => this.ensureFolder(path),
@@ -78,7 +87,7 @@ export class LibraryStorage {
 	}
 
 	referencePath(bookId: string): string {
-		return referencePath(bookId, this.root);
+		return this.referenceStorage.referencePath(bookId);
 	}
 
 	isDeletionMarker(path: string): boolean {
@@ -133,52 +142,15 @@ export class LibraryStorage {
 				if (!this.isHidden(book.id)) throw error;
 			}
 		}
-		await this.removeReferences(id => id === book.id && this.isHidden(id), (_, url) => url === book.readUrl);
+		await this.referenceStorage.delete(book);
 	}
 
 	reconcileReferences(books: Book[], ownsReference: (id: string, url: string) => boolean | Promise<boolean>): Promise<void> {
-		const catalogIds = new Set(books.map(book => book.id));
-		return this.write(() => this.removeReferences(id => this.isHidden(id) || !catalogIds.has(id), ownsReference));
+		return this.referenceStorage.reconcile(books, ownsReference);
 	}
 
 	reconcileHiddenReferences(books: Book[]): Promise<void> {
-		const urls = new Map(books.map(book => [book.id, book.readUrl]));
-		return this.write(() => this.removeReferences(id => urls.has(id) && this.isHidden(id), (id, url) => urls.get(id) === url));
-	}
-
-	private removeReferences(
-		shouldRemove: (id: string) => boolean,
-		matches: (id: string, url: string) => boolean | Promise<boolean>,
-	): Promise<void> {
-		const cleanup = this.referenceCleanup.then(async () => {
-			const pending = [...this.pendingRefs].filter(([path]) => {
-				const id = path.slice(path.lastIndexOf("/") + 1, -4);
-				return idPattern.test(id) && path === this.referencePath(id) && shouldRemove(id);
-			});
-			await Promise.allSettled(pending.map(([, task]) => task));
-			const folder = this.app.vault.getAbstractFileByPath(this.root + "/_refs");
-			if (!(folder instanceof TFolder)) return;
-			let failed = false;
-			for (const file of [...folder.children]) {
-				if (!(file instanceof TFile) || !idPattern.test(file.basename)
-					|| file.path !== this.referencePath(file.basename) || !shouldRemove(file.basename)) continue;
-				try {
-					await this.pendingRefs.get(file.path)?.catch(() => undefined);
-					if (this.app.vault.getAbstractFileByPath(file.path) !== file || file.stat.size > 300) continue;
-					const modified = file.stat.mtime;
-					const url = new TextDecoder().decode(await this.app.vault.readBinary(file));
-					if (await matches(file.basename, url) && shouldRemove(file.basename) && file.stat.mtime === modified
-						&& file.path === this.referencePath(file.basename) && this.app.vault.getAbstractFileByPath(file.path) === file) {
-						await this.app.fileManager.trashFile(file);
-					}
-				} catch {
-					failed = true;
-				}
-			}
-			if (failed) throw new Error("Could not clean up some PDF references. Refresh the library to retry.");
-		});
-		this.referenceCleanup = cleanup.catch(() => undefined);
-		return cleanup;
+		return this.referenceStorage.reconcileHidden(books);
 	}
 
 	async ensureFolder(path: string): Promise<void> {
@@ -305,87 +277,19 @@ export class LibraryStorage {
 	}
 
 	ensureReference(book: Book, path = this.referencePath(book.id)): Promise<TFile> {
-		return this.write(() => this.ensureReferenceInternal(book, path));
+		return this.referenceStorage.ensure(book, path);
 	}
 
 	retargetLocalReferences(books: Book[], previousURLs: (id: string) => readonly string[]): Promise<void> {
-		return this.write(async () => {
-			const personals = this.personals();
-			let failed = false;
-			for (const book of books) {
-				const previous = previousURLs(book.id);
-				if (book.source !== "local" || !previous.length || !this.canReference(book)) continue;
-				const paths = [this.referencePath(book.id), this.folderReference(personals.get(book.id))];
-				for (const path of paths) {
-					if (!path) continue;
-					try {
-						await this.pendingRefs.get(path);
-						const file = this.app.vault.getAbstractFileByPath(path);
-						if (!(file instanceof TFile) || file.stat.size > 300) continue;
-						await this.ensureReferenceInternal(book, path, previous, file);
-					} catch { failed = true; }
-				}
-			}
-			if (failed) throw new Error("Could not update some moved PDF references.");
-		});
+		return this.referenceStorage.retargetLocal(books, previousURLs);
 	}
 
 	private canReference(book: Book): boolean {
-		return !this.isHidden(book.id) && book.availability !== "missing";
+		return this.referenceStorage.canReference(book);
 	}
 
 	private ensureReferenceInternal(book: Book, path = this.referencePath(book.id), previous: readonly string[] = [], existing?: TFile): Promise<TFile> {
-		if (!this.canReference(book)) {
-			return Promise.reject(new Error("This book is no longer available in the library."));
-		}
-		const pending = this.pendingRefs.get(path);
-		if (pending) return pending;
-		const task = this.writeReference(book, path, previous, existing).finally(() => this.pendingRefs.delete(path));
-		this.pendingRefs.set(path, task);
-		return task;
-	}
-
-	private async writeReference(book: Book, path: string, previous: readonly string[], existing?: TFile): Promise<TFile> {
-		const contents = new TextEncoder().encode(book.readUrl);
-		if (book.source === "local" && (!book.readUrl.startsWith("file:///") || contents.length > 300)) {
-			throw new Error("PDF++ cannot open this file path. Use a shorter path on a local or mapped drive.");
-		}
-		await this.ensureFolder(path.slice(0, path.lastIndexOf("/")));
-		let file = this.app.vault.getAbstractFileByPath(path);
-		if (existing && existing !== file) return existing;
-		if (!file) {
-			try {
-				return await this.app.vault.createBinary(path, contents.buffer);
-			} catch (error) {
-				file = this.app.vault.getAbstractFileByPath(path);
-				if (!(file instanceof TFile)) throw error;
-			}
-		}
-		if (!(file instanceof TFile) || file.stat.size > 300) {
-			throw new Error("Another file occupies the reference path.");
-		}
-		const modified = file.stat.mtime;
-		const old = new TextDecoder().decode(await this.app.vault.readBinary(file));
-		if (existing) {
-			if (old !== book.readUrl && previous.includes(old) && this.canReference(book)
-				&& file.stat.mtime === modified && this.app.vault.getAbstractFileByPath(path) === file) {
-				await this.app.vault.modifyBinary(file, contents.buffer);
-			}
-			return file;
-		}
-		if (old !== book.readUrl) {
-			let oldOrigin: string;
-			try {
-				oldOrigin = new URL(old).origin;
-			} catch {
-				throw new Error("The existing file is not a library reference.");
-			}
-			if (old !== oldOrigin + "/api/v1/books/" + book.id + "/file" || !old.startsWith("https://")) {
-				throw new Error("The existing file is not a library reference.");
-			}
-			await this.app.vault.modifyBinary(file, contents.buffer);
-		}
-		return file;
+		return this.referenceStorage.ensureInternal(book, path, previous, existing);
 	}
 
 	note(book: Book, root: string): Promise<TFile> {
@@ -425,9 +329,7 @@ export class LibraryStorage {
 	}
 
 	folderReference(values: Personal | undefined): string | undefined {
-		const { folder, fileName } = values ?? {};
-		if (!folder || !fileName || bookFileName(fileName) !== fileName) return;
-		try { return studyFolder(folder, this.root) + (values?.organized ? "/Files/" : "/") + fileName + ".pdf"; } catch { return; }
+		return this.referenceStorage.folderReference(values);
 	}
 
 	private writeBookRecord(id: string, action: () => Promise<TFile>): Promise<TFile> {
@@ -556,3 +458,4 @@ export class LibraryStorage {
 	}
 
 }
+
