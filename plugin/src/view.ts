@@ -978,6 +978,12 @@ export function renderLibrarySettings(container: HTMLElement, plugin: LibraryPlu
 				input.inputEl.setAttribute("aria-invalid", "false");
 				const value = input.getValue();
 				let active = local && Boolean(plugin.localFolder) && value === plugin.localFolder;
+				if (value.trim().startsWith("\\\\")) {
+					input.inputEl.setAttribute("aria-invalid", "true");
+					const message = "Choose Local folder to use this shared folder directly, or enter your server\u2019s private HTTPS address.";
+					setState("error", message);
+					return;
+				}
 				if (!local && value.trim()) {
 					try {
 						const origin = serverOrigin(value);
@@ -988,10 +994,9 @@ export function renderLibrarySettings(container: HTMLElement, plugin: LibraryPlu
 						const displayMessage = (message.includes("shared folder") || value.trim().startsWith("\\\\") || value.trim().startsWith("smb://"))
 							? (Platform.isMobile
 								? "Your Linux server needs access to the shared folder. Enter the server\u2019s private HTTPS address here."
-								: "Choose Local folder to use this shared folder directly, or enter the server\u2019s private HTTPS address.")
+								: "Choose Local folder to use this shared folder directly, or enter your server\u2019s private HTTPS address.")
 							: message;
 						setState("error", displayMessage);
-						if (message.includes("shared folder") || value.trim().startsWith("\\\\") || value.trim().startsWith("smb://")) fields.createDiv({ text: displayMessage });
 						return;
 					}
 				}
@@ -1045,12 +1050,12 @@ export function renderLibrarySettings(container: HTMLElement, plugin: LibraryPlu
 			const guide = fields.createEl("details", { cls: "ol-server-guide" });
 			const summary = guide.createEl("summary");
 			for (const icon of onSuccess ? ["book-open"] : ["chevron-right", "chevron-down"]) {
+
 				setIcon(summary.createSpan({ cls: "ol-guide-" + icon, attr: { "aria-hidden": "true" } }), icon);
 			}
 			summary.createSpan({ text: "Server setup guide" });
 			if (onSuccess) addSourceIcon(summary, "chevron-right", "ol-source-chevron");
 			const steps = guide.createEl("ol");
-
 			steps.createEl("li", { text: "On a Linux computer with access to your PDFs, follow the installation guide to start the library server." });
 			steps.createEl("li", { text: "Use Tailscale Serve or an existing private HTTPS proxy to reach the server from this device." });
 			steps.createEl("li", { text: "Paste the private HTTPS address above and select Test connection." });
