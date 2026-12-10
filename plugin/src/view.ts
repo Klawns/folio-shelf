@@ -29,7 +29,10 @@ function showChoiceMenu(button: HTMLButtonElement, options: FilterOption[], valu
 	}
 	const rect = button.getBoundingClientRect();
 	button.setAttribute("aria-expanded", "true");
-	menu.onHide(() => button.setAttribute("aria-expanded", "false"));
+	menu.onHide(() => {
+		button.setAttribute("aria-expanded", "false");
+		button.focus();
+	});
 	menu.showAtPosition({ x: rect.left, y: rect.bottom + 4, width: rect.width, overlap: true, left }, button.ownerDocument);
 }
 
@@ -373,10 +376,10 @@ export class LibraryView extends ItemView {
 
 	private showMenu(button: HTMLElement, book: Book): void {
 		const position = button.getBoundingClientRect();
-		this.bookMenu(book).showAtPosition({ x: position.left, y: position.bottom });
+		this.bookMenu(book, button).showAtPosition({ x: position.left, y: position.bottom });
 	}
 
-	private bookMenu(book: Book): Menu {
+	private bookMenu(book: Book, returnFocus?: HTMLElement): Menu {
 		const options = new Menu();
 		const add = (label: string, icon: string, action: () => void | Promise<void>) => options.addItem(item =>
 			item.setTitle(label).setIcon(icon).onClick(() => void this.plugin.run(async () => action())));
@@ -389,7 +392,7 @@ export class LibraryView extends ItemView {
 		}
 		options.addSeparator();
 		add("Open book record", "notebook-pen", () => this.plugin.openNote(book));
-		add("Create note", "file-plus", () => this.studyNoteDialog(book));
+		add("Create note", "file-plus", () => this.studyNoteDialog(book, returnFocus));
 		add("Link folder...", "folder", () => this.folderDialog(book));
 		options.addSeparator();
 		add("Book details", "info", () => this.showBookDetails(book));
@@ -631,8 +634,16 @@ export class LibraryView extends ItemView {
 		modal.open();
 	}
 
-	private studyNoteDialog(book: Book): void {
+	private studyNoteDialog(book: Book, returnFocus?: HTMLElement): void {
 		const modal = new Modal(this.app);
+		let focusTransferred = false;
+		if (returnFocus) {
+			const onClose = modal.onClose.bind(modal);
+			modal.onClose = () => {
+				onClose();
+				if (!focusTransferred) returnFocus.focus();
+			};
+		}
 		modal.setTitle("New note");
 		let name = "";
 		const canSplit = !Platform.isMobile && book.availability === "available";
@@ -657,6 +668,7 @@ export class LibraryView extends ItemView {
 				await this.plugin.run(async () => {
 					saved ??= await this.plugin.createStudyNote(book, name);
 					await this.plugin.openStudyNote(saved, openingOnly ? undefined : book, this.progressFor(book).current?.page);
+					focusTransferred = true;
 					modal.close();
 				});
 			} finally {
@@ -669,6 +681,7 @@ export class LibraryView extends ItemView {
 		};
 		new Setting(modal.contentEl).setName("Filename").addText(text => {
 			field = text.inputEl;
+			field.setAttribute("aria-label", "Filename");
 			text.setPlaceholder("Chapter 1").onChange(value => { name = value; });
 			field.addEventListener("keydown", event => {
 				if (event.key !== "Enter" || event.isComposing) return;

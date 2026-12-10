@@ -1316,7 +1316,10 @@ function showChoiceMenu2(button, options, value, select, left = false) {
   }
   const rect = button.getBoundingClientRect();
   button.setAttribute("aria-expanded", "true");
-  menu.onHide(() => button.setAttribute("aria-expanded", "false"));
+  menu.onHide(() => {
+    button.setAttribute("aria-expanded", "false");
+    button.focus();
+  });
   menu.showAtPosition({ x: rect.left, y: rect.bottom + 4, width: rect.width, overlap: true, left }, button.ownerDocument);
 }
 var PAGE_SIZE = 10;
@@ -1665,9 +1668,9 @@ var LibraryView = class extends import_obsidian6.ItemView {
   }
   showMenu(button, book) {
     const position = button.getBoundingClientRect();
-    this.bookMenu(book).showAtPosition({ x: position.left, y: position.bottom });
+    this.bookMenu(book, button).showAtPosition({ x: position.left, y: position.bottom });
   }
-  bookMenu(book) {
+  bookMenu(book, returnFocus) {
     const options = new import_obsidian6.Menu();
     const add = (label, icon, action) => options.addItem((item) => item.setTitle(label).setIcon(icon).onClick(() => void this.plugin.run(async () => action())));
     const { current: progress, conflict: conflict2 } = this.progressFor(book);
@@ -1679,7 +1682,7 @@ var LibraryView = class extends import_obsidian6.ItemView {
     }
     options.addSeparator();
     add("Open book record", "notebook-pen", () => this.plugin.openNote(book));
-    add("Create note", "file-plus", () => this.studyNoteDialog(book));
+    add("Create note", "file-plus", () => this.studyNoteDialog(book, returnFocus));
     add("Link folder...", "folder", () => this.folderDialog(book));
     options.addSeparator();
     add("Book details", "info", () => this.showBookDetails(book));
@@ -1911,8 +1914,16 @@ var LibraryView = class extends import_obsidian6.ItemView {
     }));
     modal.open();
   }
-  studyNoteDialog(book) {
+  studyNoteDialog(book, returnFocus) {
     const modal = new import_obsidian6.Modal(this.app);
+    let focusTransferred = false;
+    if (returnFocus) {
+      const onClose = modal.onClose.bind(modal);
+      modal.onClose = () => {
+        onClose();
+        if (!focusTransferred) returnFocus.focus();
+      };
+    }
     modal.setTitle("New note");
     let name = "";
     const canSplit = !import_obsidian6.Platform.isMobile && book.availability === "available";
@@ -1937,6 +1948,7 @@ var LibraryView = class extends import_obsidian6.ItemView {
         await this.plugin.run(async () => {
           saved ?? (saved = await this.plugin.createStudyNote(book, name));
           await this.plugin.openStudyNote(saved, openingOnly ? void 0 : book, this.progressFor(book).current?.page);
+          focusTransferred = true;
           modal.close();
         });
       } finally {
@@ -1949,6 +1961,7 @@ var LibraryView = class extends import_obsidian6.ItemView {
     };
     new import_obsidian6.Setting(modal.contentEl).setName("Filename").addText((text) => {
       field = text.inputEl;
+      field.setAttribute("aria-label", "Filename");
       text.setPlaceholder("Chapter 1").onChange((value) => {
         name = value;
       });

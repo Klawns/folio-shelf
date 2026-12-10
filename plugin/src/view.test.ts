@@ -4,11 +4,13 @@ import { Platform } from "obsidian";
 import type LibraryPlugin from "./main";
 import { LibraryView, renderLibrarySettings } from "./view";
 
-const { menuItems, menuLifecycle, showMenu, picker, showModal, closeModal } = vi.hoisted(() => ({
+const { menuItems, menuElements, menuLifecycle, focusState, showMenu, picker, showModal, closeModal } = vi.hoisted(() => ({
 	showModal: vi.fn(),
 	closeModal: vi.fn(),
 	menuItems: new Map<string, { checked: boolean; select: () => void }>(),
+	menuElements: new Map<string, { focus: () => void; dispatchEvent: (event: { type: string; key?: string; preventDefault?: () => void }) => void }>(),
 	menuLifecycle: { hide: undefined as (() => void) | undefined },
+	focusState: { activeElement: undefined as unknown },
 	showMenu: vi.fn(),
 	picker: { choose: (_path: string) => {} },
 }));
@@ -25,10 +27,13 @@ vi.mock("obsidian", () => {
 		createSpan(options?: { text?: string }): Element { return this.createEl("span", options); }
 		value = "";
 		dataset: Record<string, string> = {};
-		listeners = new Map<string, () => void>();
+		listeners = new Map<string, (event?: any) => void>();
 		children: Element[] = [];
-		appendChild(child: Element): void { this.children.push(child); }
+		declare parentElement?: Element;
+		constructor() { Object.defineProperty(this, "parentElement", { value: undefined, writable: true, configurable: true }); }
+		appendChild(child: Element): void { child.parentElement = this; this.children.push(child); }
 		prepend(child: Element): void {
+			child.parentElement = this;
 			this.children = [child, ...this.children.filter(element => element !== child)];
 		}
 		createEl(tag: string, options?: { text?: string; cls?: string; type?: string; attr?: Record<string, string> }): Element {
@@ -38,6 +43,7 @@ vi.mock("obsidian", () => {
 			child.cls = options?.cls ?? "";
 			child.type = options?.type ?? "";
 			for (const [name, value] of Object.entries(options?.attr ?? {})) child.setAttribute(name, value);
+			child.parentElement = this;
 			this.children.push(child);
 			return child;
 		}
@@ -46,7 +52,11 @@ vi.mock("obsidian", () => {
 		}
 		getBoundingClientRect() { return { left: 10, bottom: 50, width: 200 }; }
 		addClass(...classes: string[]): void { this.cls = [...new Set([...this.cls.split(/\s+/), ...classes])].filter(Boolean).join(" "); }
-		addEventListener(event: string, listener: () => void): void { this.listeners.set(event, listener); }
+		addEventListener(event: string, listener: (event?: any) => void): void { this.listeners.set(event, listener); }
+		dispatchEvent(event: any): void {
+			this.listeners.get(event.type)?.(event);
+			this.parentElement?.dispatchEvent(event);
+		}
 		querySelector(selector: string): Element | null {
 			if (selector.startsWith(".")) {
 				const className = selector.slice(1);
@@ -71,16 +81,20 @@ vi.mock("obsidian", () => {
 		removeAttribute(name: string): void { this.attrs.delete(name); }
 		empty(): void { this.children = []; this.text = ""; }
 		setText(text: string): void { this.empty(); this.text = text; }
-		focused = false;
-		focus(): void { this.focused = true; }
+		get focused(): boolean { return focusState.activeElement === this; }
+		focus(): void { focusState.activeElement = this; }
 	}
 
 	return {
 		Modal: class {
 			contentEl = new Element();
+			onClose = (): void => {};
 			setTitle(): void {}
-			open(): void { showModal(this.contentEl); }
-			close(): void { closeModal(); }
+			open(): void {
+				this.contentEl.addEventListener("keydown", event => { if (event.key === "Escape") this.close(); });
+				showModal(this.contentEl);
+			}
+			close(): void { closeModal(); this.onClose(); }
 		},
 		ItemView: class {
 			contentEl = new Element();
@@ -88,7 +102,7 @@ vi.mock("obsidian", () => {
 			async onOpen(): Promise<void> {}
 		},
 		Menu: class {
-			constructor() { menuItems.clear(); menuLifecycle.hide = undefined; }
+			constructor() { menuItems.clear(); menuElements.clear(); menuLifecycle.hide = undefined; }
 			addItem(build: (item: {
 				setTitle: (title: string) => typeof item;
 				setChecked: (checked: boolean) => typeof item;
@@ -97,17 +111,37 @@ vi.mock("obsidian", () => {
 			}) => void) {
 				let title = "";
 				let checked = false;
+				let select = () => {};
+				const element = new Element();
+				element.setAttribute("role", "menuitem");
+				element.setAttribute("aria-label", title);
 				const item = {
-					setTitle: (value: string) => { title = value; return item; },
+					setTitle: (value: string) => { title = value; element.setAttribute("aria-label", value); return item; },
 					setChecked: (value: boolean) => { checked = value; return item; },
 					setIcon: () => item,
-					onClick: (select: () => void) => { menuItems.set(title, { checked, select }); },
+					onClick: (action: () => void) => {
+						select = action;
+						menuItems.set(title, { checked, select });
+						menuElements.set(title, element);
+						element.addEventListener("click", () => { select(); menuLifecycle.hide?.(); });
+						element.addEventListener("keydown", event => {
+							if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+							const items = [...menuElements.values()];
+							const index = items.indexOf(element);
+							items[(index + (event.key === "ArrowDown" ? 1 : items.length - 1)) % items.length]?.focus();
+							event.preventDefault();
+						});
+					},
 				};
 				build(item);
 			}
 			addSeparator(): void {}
 			onHide(hide: () => void): void { menuLifecycle.hide = hide; }
-			showAtPosition = showMenu;
+			showAtPosition = (...args: unknown[]) => {
+				showMenu(...args);
+				menuElements.values().next().value?.focus();
+				return this;
+			};
 		},
 		SuggestModal: class {
 			setPlaceholder(): void {}
@@ -181,6 +215,61 @@ vi.mock("obsidian", () => {
 	};
 });
 
+type TestElement = {
+	tagName: string;
+	type: string;
+	text: string;
+	value: string;
+	cls: string;
+	disabled: boolean;
+	hidden?: boolean;
+	parentElement?: TestElement;
+	attrs: Map<string, string>;
+	children: TestElement[];
+	listeners: Map<string, (event?: any) => void>;
+	focus(): void;
+	dispatchEvent(event: any): void;
+};
+
+function testElements(root: TestElement): TestElement[] {
+	return [root, ...root.children.flatMap(testElements)];
+}
+
+function pressKey(target: TestElement, key: string, shiftKey = false): void {
+	const event = { type: "keydown", key, shiftKey, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+	target.dispatchEvent(event);
+	if (key === "Tab" && !event.defaultPrevented) {
+		let root = target;
+		while (root.parentElement) root = root.parentElement;
+		const controls = testElements(root).filter(element => ["BUTTON", "INPUT", "SELECT", "SUMMARY", "A"].includes(element.tagName)
+			&& !element.disabled && !element.hidden);
+		const index = controls.indexOf(focusState.activeElement as TestElement);
+		controls[(index + (shiftKey ? controls.length - 1 : 1)) % controls.length]?.focus();
+		return;
+	}
+	if ((target.tagName === "BUTTON" || target.attrs.get("role") === "menuitem") && (key === "Enter" || key === " ")
+		&& !event.defaultPrevented) target.dispatchEvent({ type: "click", preventDefault() {} });
+	if (target.tagName === "INPUT" && !event.defaultPrevented) {
+		if (key === "Backspace") target.value = target.value.slice(0, -1);
+		else if (key.length === 1) target.value += key;
+		else return;
+		target.dispatchEvent({ type: "input", preventDefault() {} });
+	}
+}
+
+function tabTo(root: TestElement, target: TestElement): void {
+	for (let index = 0; index <= testElements(root).length; index++) {
+		if (focusState.activeElement === target) return;
+		const active = focusState.activeElement as TestElement | undefined;
+		pressKey(active ?? root, "Tab");
+	}
+	throw new Error("Could not reach the target with Tab navigation");
+}
+
+function typeKeys(target: TestElement, value: string): void {
+	for (const key of value) pressKey(target, key);
+}
+
 it("renders the library when Obsidian opens the workspace view", async () => {
 	const plugin = {
 		storage: { personals: () => new Map(), progress: () => new Map(), deletedBookIds: () => new Set(["test-11"]) },
@@ -229,6 +318,7 @@ it("renders the library when Obsidian opens the workspace view", async () => {
 });
 
 it("exposes accessible native controls for search, cards, and pagination", async () => {
+	focusState.activeElement = undefined;
 	const books = Array.from({ length: 12 }, (_, index) => ({ id: "book-" + index, title: "Book " + index,
 		author: "Author", category: "Fiction", availability: "available", pageCount: 100 }));
 	const plugin = {
@@ -240,15 +330,13 @@ it("exposes accessible native controls for search, cards, and pagination", async
 	} as unknown as LibraryPlugin;
 	const view = new LibraryView({} as ConstructorParameters<typeof LibraryView>[0], plugin);
 	await view.onOpen();
-	type Node = { tagName: string; type: string; text: string; attrs: Map<string, string>; children: Node[]; listeners: Map<string, () => void>; focused: boolean };
-	const root = view.contentEl as unknown as Node;
-	const all = (node: Node): Node[] => [node, ...node.children.flatMap(all)];
-	const controls = all(root);
+	const root = view.contentEl as unknown as TestElement;
+	const controls = testElements(root);
 	const search = controls.find(node => node.tagName === "INPUT" && node.attrs.get("aria-label") === "Search by title or author")!;
 	const open = controls.find(node => node.tagName === "BUTTON" && node.attrs.get("aria-label") === "Open Book 0")!;
 	const options = controls.find(node => node.tagName === "BUTTON" && node.attrs.get("aria-label") === "Options for Book 0")!;
 	const navigation = controls.find(node => node.tagName === "NAV" && node.attrs.get("aria-label") === "Library pages")!;
-	const pageButtons = all(navigation).filter(node => node.tagName === "BUTTON");
+	const pageButtons = testElements(navigation).filter(node => node.tagName === "BUTTON");
 
 	expect(search.type).toBe("search");
 	expect(open.tagName).toBe("BUTTON");
@@ -257,15 +345,19 @@ it("exposes accessible native controls for search, cards, and pagination", async
 	expect(options.attrs.get("aria-label")).toBe("Options for Book 0");
 	expect(pageButtons.map(button => button.text)).toEqual(["Previous", "Next"]);
 	expect(pageButtons.every(button => button.tagName === "BUTTON")).toBe(true);
-	open.listeners.get("click")!();
+	tabTo(root, open);
+	pressKey(open, "Enter");
 	expect(plugin.openBook).toHaveBeenCalledWith(books[0], undefined, false);
-	options.listeners.get("click")!();
+	tabTo(root, options);
+	pressKey(options, " ");
 	expect(menuItems.has("Open book")).toBe(true);
-	menuItems.get("Open book")!.select();
+	expect((focusState.activeElement as TestElement).attrs.get("aria-label")).toBe("Open book");
+	pressKey(menuElements.get("Open book") as TestElement, "Enter");
 	expect(plugin.openBook).toHaveBeenCalledTimes(2);
 });
 
 it("keeps search keyboard focus and moves focus to the first card after paging", async () => {
+	focusState.activeElement = undefined;
 	const books = Array.from({ length: 12 }, (_, index) => ({ id: "book-" + index, title: "Book " + index,
 		author: "Author", category: "Fiction", availability: "available", pageCount: 100 }));
 	const plugin = {
@@ -275,22 +367,19 @@ it("keeps search keyboard focus and moves focus to the first card after paging",
 	} as unknown as LibraryPlugin;
 	const view = new LibraryView({} as ConstructorParameters<typeof LibraryView>[0], plugin);
 	await view.onOpen();
-	type Node = { text: string; value: string; cls: string; children: Node[]; listeners: Map<string, () => void>; focused: boolean; focus(): void; tagName: string; attrs: Map<string, string> };
-	const root = view.contentEl as unknown as Node;
-	const all = (node: Node): Node[] => [node, ...node.children.flatMap(all)];
-	const search = all(root).find(node => node.tagName === "INPUT")!;
-	search.focus();
-	search.value = "Book 1";
-	search.listeners.get("input")!();
-	expect(search.focused).toBe(true);
-	expect(all(root).filter(node => node.attrs.get("aria-label")?.startsWith("Open "))
+	const root = view.contentEl as unknown as TestElement;
+	const search = testElements(root).find(node => node.tagName === "INPUT")!;
+	tabTo(root, search);
+	typeKeys(search, "Book 1");
+	expect(focusState.activeElement).toBe(search);
+	expect(testElements(root).filter(node => node.attrs.get("aria-label")?.startsWith("Open "))
 		.map(node => node.attrs.get("aria-label"))).toEqual(["Open Book 1", "Open Book 10", "Open Book 11"]);
-	search.value = "";
-	search.listeners.get("input")!();
-	const next = all(root).find(node => node.text === "Next")!;
-	next.listeners.get("click")!();
-	const firstCard = all(root).find(node => node.tagName === "BUTTON" && node.attrs.get("aria-label") === "Open Book 10")!;
-	expect(firstCard.focused).toBe(true);
+	for (const _ of "Book 1") pressKey(search, "Backspace");
+	const next = testElements(root).find(node => node.text === "Next")!;
+	tabTo(root, next);
+	pressKey(next, "Enter");
+	const firstCard = testElements(root).find(node => node.tagName === "BUTTON" && node.attrs.get("aria-label") === "Open Book 10")!;
+	expect(focusState.activeElement).toBe(firstCard);
 	expect(JSON.stringify(root)).toContain("Page 2 of 2");
 });
 
@@ -345,6 +434,7 @@ it("keeps new note creation pending and lets the user retry after failure", asyn
 });
 
 it.each(["modal", "settings"] as const)("loads a desktop folder from the %s source menu", async surface => {
+	focusState.activeElement = undefined;
 	const plugin = {
 		localFolder: "",
 		storage: { root: "Library" },
@@ -382,20 +472,23 @@ it.each(["modal", "settings"] as const)("loads a desktop folder from the %s sour
 	expect(selector.tagName).toBe("BUTTON");
 	expect(selector.getAttribute("aria-haspopup")).toBe("menu");
 	expect(selector.getAttribute("aria-expanded")).toBe("false");
-	selector.listeners.get("click")!();
+	tabTo(view.contentEl as unknown as TestElement, selector as unknown as TestElement);
+	pressKey(selector as unknown as TestElement, "Enter");
 	expect(selector.getAttribute("aria-expanded")).toBe("true");
+	expect((focusState.activeElement as TestElement).attrs.get("aria-label")).toBe("Local folder");
 	expect(showMenu).toHaveBeenLastCalledWith({ x: 10, y: 54, width: 200, overlap: true, left: false }, undefined);
 	expect(menuItems.get("Remote server")?.checked).toBe(true);
 	expect(menuItems.get("Local folder")?.checked).toBe(false);
-	menuItems.get("Local folder")!.select();
-	menuLifecycle.hide!();
+	pressKey(menuElements.get("Local folder") as TestElement, "Enter");
 	expect(selector.getAttribute("aria-expanded")).toBe("false");
+	expect((focusState.activeElement as TestElement).attrs.get("aria-label")).toBe("Storage location: Local folder");
 	expect(content.find("Read PDFs from a local or shared folder this computer can access.")).toBeDefined();
 	expect(selector.find("Local folder")).toBeDefined();
-	selector.listeners.get("click")!();
+	pressKey(selector as unknown as TestElement, "Enter");
 	expect(menuItems.get("Local folder")?.checked).toBe(true);
-	menuLifecycle.hide!();
+	pressKey(menuElements.get("Local folder") as TestElement, "Enter");
 	expect(selector.getAttribute("aria-expanded")).toBe("false");
+	expect((focusState.activeElement as TestElement).attrs.get("aria-label")).toBe("Storage location: Local folder");
 	expect(content.find("Server address")).toBeUndefined();
 	const [input] = content.find("PDF folder")!.children;
 	input.value = "D:\\Books";
@@ -410,7 +503,10 @@ it.each(["modal", "settings"] as const)("loads a desktop folder from the %s sour
 	}
 });
 
-it("exposes accessible native controls in settings", () => {
+it("operates accessible settings controls with the keyboard", () => {
+	focusState.activeElement = undefined;
+	vi.stubGlobal("window", { clearTimeout: vi.fn(), setTimeout: vi.fn(() => 0) });
+	try {
 	const plugin = {
 		localFolder: "", origin: "https://books.example.test", books: [], storage: { root: "Library" },
 		studyRoot: "Study", studyTemplate: "", appearance: { layout: "grid", coverSize: 150, showProgress: true },
@@ -418,18 +514,27 @@ it("exposes accessible native controls in settings", () => {
 	} as unknown as LibraryPlugin;
 	const view = new LibraryView({} as ConstructorParameters<typeof LibraryView>[0], plugin);
 	renderLibrarySettings(view.contentEl, plugin);
-	type Node = { tagName: string; text: string; cls: string; attrs: Map<string, string>; children: Node[]; listeners: Map<string, () => void> };
-	const all = (node: Node): Node[] => [node, ...node.children.flatMap(all)];
-	const controls = all(view.contentEl as unknown as Node);
+	const root = view.contentEl as unknown as TestElement;
+	const controls = testElements(root);
 	const notes = controls.find(node => node.tagName === "INPUT" && node.attrs.get("aria-label") === "Notes folder");
 	const dataFolder = controls.find(node => node.tagName === "INPUT" && node.attrs.get("aria-label") === "Library data folder");
 	const source = controls.find(node => node.tagName === "BUTTON" && node.attrs.get("aria-label") === "Storage location: Remote server");
 	const layout = controls.find(node => node.attrs.get("role") === "group" && node.attrs.get("aria-label") === "Default view");
+	const [grid, list] = layout!.children.filter(node => node.tagName === "BUTTON");
 
 	expect(notes).toBeDefined();
 	expect(dataFolder).toBeDefined();
 	expect(source?.attrs.get("aria-haspopup")).toBe("menu");
-	expect(layout?.children.filter(node => node.tagName === "BUTTON")).toHaveLength(2);
+	expect(grid.attrs.get("aria-pressed")).toBe("true");
+	expect(list.attrs.get("aria-pressed")).toBe("false");
+	tabTo(root, list);
+	pressKey(list, "Enter");
+	expect(plugin.appearance.layout).toBe("list");
+	expect(grid.attrs.get("aria-pressed")).toBe("false");
+	expect(list.attrs.get("aria-pressed")).toBe("true");
+	} finally {
+		vi.unstubAllGlobals();
+	}
 });
 
 it("offers only the remote source and explains shared folders on mobile", () => {
@@ -666,6 +771,62 @@ it("opens a saved note again without submitting another vault write", async () =
 	expect(openStudyNote).toHaveBeenNthCalledWith(2, note, undefined, undefined);
 	expect(createStudyNote).toHaveBeenCalledExactlyOnceWith(book, "Chapter 1");
 	expect(closeModal).toHaveBeenCalledOnce();
+});
+
+it("returns keyboard focus from the study-note dialog to its card action", async () => {
+	focusState.activeElement = undefined;
+	closeModal.mockClear();
+	const book: Book = { ...progressBook, id: "book", title: "Keyboard guide", category: "Fiction", availability: "available" };
+	const plugin = {
+		books: [book], storage: { personals: () => new Map(), progress: () => new Map(), deletedBookIds: () => new Set() },
+		origin: "https://books.example.test", pdfPlusStatus: () => "enabled", libraryViewOpened: vi.fn(),
+		openBook: vi.fn(), createStudyNote: vi.fn(), openStudyNote: vi.fn(), run: (action: () => Promise<unknown>) => action(),
+	} as unknown as LibraryPlugin;
+	const view = new LibraryView({} as ConstructorParameters<typeof LibraryView>[0], plugin);
+	await view.onOpen();
+	const root = view.contentEl as unknown as TestElement;
+	const trigger = testElements(root).find(element => element.attrs.get("aria-label") === "Options for Keyboard guide")!;
+	tabTo(root, trigger);
+	pressKey(trigger, "Enter");
+	const createNoteIndex = [...menuElements.keys()].indexOf("Create note");
+	for (let index = 0; index < createNoteIndex; index++) pressKey(focusState.activeElement as TestElement, "ArrowDown");
+	pressKey(focusState.activeElement as TestElement, "Enter");
+	const modal = showModal.mock.lastCall![0] as TestElement;
+	const field = testElements(modal).find(element => element.tagName === "INPUT")!;
+	expect((focusState.activeElement as TestElement).attrs.get("aria-label")).toBe("Filename");
+	pressKey(field, "Escape");
+	expect(closeModal).toHaveBeenCalledOnce();
+	expect((focusState.activeElement as TestElement).attrs.get("aria-label")).toBe("Options for Keyboard guide");
+});
+
+it("keeps focus in the study note opened from the keyboard dialog", async () => {
+	focusState.activeElement = undefined;
+	closeModal.mockClear();
+	const book: Book = { ...progressBook, id: "book", title: "Keyboard guide", category: "Fiction", availability: "available" };
+	let editor: TestElement | undefined;
+	const plugin = {
+		books: [book], storage: { personals: () => new Map(), progress: () => new Map(), deletedBookIds: () => new Set() },
+		origin: "https://books.example.test", pdfPlusStatus: () => "enabled", libraryViewOpened: vi.fn(),
+		openBook: vi.fn(), createStudyNote: vi.fn().mockResolvedValue({ path: "Study/Keyboard guide.md" }),
+		openStudyNote: vi.fn(async () => editor!.focus()), run: (action: () => Promise<unknown>) => action(),
+	} as unknown as LibraryPlugin;
+	const view = new LibraryView({} as ConstructorParameters<typeof LibraryView>[0], plugin);
+	await view.onOpen();
+	const root = view.contentEl as unknown as TestElement;
+	editor = view.contentEl.createEl("button") as unknown as TestElement;
+	const trigger = testElements(root).find(element => element.attrs.get("aria-label") === "Options for Keyboard guide")!;
+	tabTo(root, trigger);
+	pressKey(trigger, "Enter");
+	const createNoteIndex = [...menuElements.keys()].indexOf("Create note");
+	for (let index = 0; index < createNoteIndex; index++) pressKey(focusState.activeElement as TestElement, "ArrowDown");
+	pressKey(focusState.activeElement as TestElement, "Enter");
+	const modal = showModal.mock.lastCall![0] as TestElement;
+	const field = testElements(modal).find(element => element.tagName === "INPUT")!;
+	typeKeys(field, "Chapter 1");
+	pressKey(field, "Enter");
+	await vi.waitFor(() => expect(closeModal).toHaveBeenCalled());
+	expect(plugin.createStudyNote).toHaveBeenCalledWith(book, "Chapter 1");
+	expect(focusState.activeElement).toBe(editor);
 });
 
 const progressBook: Book = {

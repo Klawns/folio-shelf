@@ -39,3 +39,5 @@ Esse resultado registra testes e build automatizados de plugin e servidor. Não 
 ## Acessibilidade manual
 
 Os testes automatizados verificam nomes acessíveis, controles nativos, mudanças de estado e o foco que a view move explicitamente. No Obsidian real, ainda é necessário percorrer a busca, filtros, cartões, paginação e configurações com Tab, Shift+Tab, Enter e Espaço. Confirme também que menus e diálogos recebem foco ao abrir e devolvem o foco ao controle de origem ao fechar. Quando disponível, repita com um leitor de tela; nenhum teste manual foi registrado nesta alteração.
+
+Ao usar a ação de criar e estudar uma nota, confirme que o foco passa ao editor da nota aberta, em vez de retornar ao cartão.
