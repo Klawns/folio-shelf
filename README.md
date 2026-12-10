@@ -26,12 +26,18 @@ Folio Shelf is available in the official Community Plugins directory. Open **Set
 2. Copy the three files into `.obsidian/plugins/folio-shelf/` inside your vault.
 3. Reload Obsidian and enable **Folio Shelf** under **Settings â†’ Community plugins**.
 
-## Getting started
+## Get started with a local folder
 
 1. Run **Folio Shelf: Open library** from the command palette or select the library icon in the ribbon.
-2. Choose **Set up library**. On desktop, select **Local folder**, enter the full path to your local or shared folder, and select **Load books**. To connect to a server from desktop or mobile, choose **Remote server**, enter its private HTTPS address, and select **Test connection**. On mobile, **Local folder (Desktop only)** is shown as a disabled option. [Server setup guide](docs/server-setup.md) / [Compatibility and validation](docs/compatibility.md)
-3. Open a book. Select **New note** to create a study note, or use **â‹¯ â†’ Link folderâ€¦** to associate the book with a vault folder.
-4. Select **Refresh** after adding PDFs. Remote books appear after the server indexes them.
+2. On desktop, choose **Set up library → Local folder**, enter the full path to your PDF folder, and select **Load books**.
+3. Open a book. Use **Confirm page** to save your place manually or **New note** to create a study note.
+4. Select **Refresh** after adding PDFs.
+
+Once Folio Shelf and PDF++ are installed, you can use a folder on your desktop while offline. A shared folder still needs to be reachable from your device. Local setup works without a server, Docker, or an HTTPS address.
+
+## Connect to a remote library
+
+Follow the [server setup guide](docs/server-setup.md) to deploy your own library. On desktop or mobile, choose **Set up library → Remote server**, enter its private HTTPS address, and select **Test connection**. [Platform compatibility](docs/compatibility.md)
 
 ## Integrations
 
