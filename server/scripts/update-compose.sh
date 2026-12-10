@@ -2,7 +2,6 @@
 set -eu
 
 compose_dir=${LIBRARY_COMPOSE_DIR:?Set LIBRARY_COMPOSE_DIR to the server Compose directory}
-image=ghcr.io/klawns/folio-shelf-server:main
 service=obsidian-library
 
 cd "$compose_dir"
@@ -30,7 +29,8 @@ if [ -z "$old_image" ]; then
     exit 1
 fi
 
-docker image tag "$old_image" "$image"
-docker compose up -d --force-recreate --pull never --wait --wait-timeout 300 "$service"
+rollback_image="folio-shelf-rollback:${old_image#sha256:}"
+docker image tag "$old_image" "$rollback_image"
+LIBRARY_IMAGE="$rollback_image" docker compose up -d --force-recreate --pull never --wait --wait-timeout 300 "$service"
 echo "Previous Folio Shelf image restored." >&2
 exit 1

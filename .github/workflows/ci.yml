@@ -64,6 +64,27 @@ jobs:
           cache: false
       - run: go test ./...
         working-directory: server
+      - name: Test Compose installation and image update
+        env:
+          LIBRARY_PUBLIC_URL: https://library.example.test
+          LIBRARY_GENERATE_COVERS: 'false'
+        run: |
+          export LIBRARY_BOOKS_DIR="$RUNNER_TEMP/folio-books"
+          export LIBRARY_STATE_DIR="$RUNNER_TEMP/folio-state"
+          export LIBRARY_UID="$(id -u)" LIBRARY_GID="$(id -g)"
+          mkdir -p "$LIBRARY_BOOKS_DIR" "$LIBRARY_STATE_DIR"
+          touch "$LIBRARY_BOOKS_DIR/.obsidian-library"
+          trap 'docker compose down' EXIT
+
+          docker compose up -d --wait --wait-timeout 90
+          curl --fail --silent http://127.0.0.1:8091/health |
+            jq -e '.catalogReady and .version == "0.2.44"'
+
+          docker build --build-arg APP_VERSION=0.0.0-ci --tag folio-shelf-server:ci server
+          export LIBRARY_IMAGE=folio-shelf-server:ci
+          docker compose up -d --pull never --wait --wait-timeout 90
+          curl --fail --silent http://127.0.0.1:8091/health |
+            jq -e '.catalogReady and .version == "0.0.0-ci"'
 
   publish-server-image:
     name: Publish server image
@@ -95,7 +116,7 @@ jobs:
         id: metadata
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/klawns/folio-shelf-server
+          images: ghcr.io/${{ github.repository }}-server
           tags: |
             type=raw,value=main
             type=sha,format=long,prefix=sha-

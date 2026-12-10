@@ -51,7 +51,7 @@ Enter the absolute Linux path to the PDFs or a local Samba share such as `//linu
 
 The installer prepares the `.obsidian-library` marker, downloads the published server image, checks Compose and container access, writes `.env`, and starts the server. It needs write access to the PDF folder if the marker is absent. Compose mounts the PDFs read-only.
 
-For manual setup, copy [`.env.example`](../.env.example) to `.env` and set the folder and HTTPS values. Create the marker and give the configured container user read access to the PDFs and marker and write access to the state directory. Run `docker compose up -d --wait` from the repository root. Compose pulls the published `main` image.
+For manual setup, copy [`.env.example`](../.env.example) to `.env` and set the folder and HTTPS values. Create the marker and give the configured container user read access to the PDFs and marker and write access to the state directory. Run `docker compose up -d --wait` from the repository root. The default image is pinned to the published digest for server 0.2.44. Public images support Linux `amd64` and `arm64`. For a 32-bit ARMv7 host, build the image from source and verify that the host can run it.
 
 ### Native Linux with systemd
 
@@ -85,14 +85,15 @@ Run Compose commands from the repository root. Use `sudo` if your user needs it 
 
 - To change the PDF folder, run `python3 server/scripts/configurar-biblioteca.py` and follow the prompt.
 - After remounting the PDF disk, run `docker compose up -d --force-recreate` to refresh the bind mount.
-- The GitHub Actions workflow publishes a multi-architecture, public container image to GHCR after the main branch tests pass. The server pulls it without registry credentials.
-- To enable automatic server updates, install the update script and systemd units from `server/` on the host. Set `LIBRARY_COMPOSE_DIR` in `/etc/default/folio-shelf-update` to the directory containing this server's `docker-compose.yml` and `.env`. Then enable the timer:
+- For a manual update, back up `catalog.json` and record the current image with `docker compose config --images`. Set `LIBRARY_IMAGE` in `.env` to the published server release tag or digest you want. Run `docker compose pull obsidian-library` followed by `docker compose up -d --wait obsidian-library`. Check that `/health` reports `catalogReady: true`. To go back, restore the previous image reference and repeat the commands. Restore the backup if the previous server needs its previous catalog state.
+- The public image on GHCR can be pulled without registry credentials. The release workflow tags the tested server image from the same commit as the plugin release. Set `LIBRARY_IMAGE` to use your own registry or build.
+- For automatic updates from the development channel, set `LIBRARY_IMAGE=ghcr.io/klawns/folio-shelf-server:main` in `.env`. Install the update script and systemd units from `server/` on the host. Put the Compose file and `.env` in a directory writable only by administrators because the timer runs with privileges. Set `LIBRARY_COMPOSE_DIR` in `/etc/default/folio-shelf-update` to that directory. Then enable the timer:
 
   ```sh
   sudo install -m 0755 server/scripts/update-compose.sh /usr/local/sbin/folio-shelf-update
   sudo install -m 0644 server/folio-shelf-update.service /etc/systemd/system/
   sudo install -m 0644 server/folio-shelf-update.timer /etc/systemd/system/
-  printf 'LIBRARY_COMPOSE_DIR=%s\n' "$HOME/obsidian-library" | sudo tee /etc/default/folio-shelf-update
+  printf 'LIBRARY_COMPOSE_DIR=%s\n' /etc/folio-shelf | sudo tee /etc/default/folio-shelf-update
   sudo systemctl daemon-reload
   sudo systemctl enable --now folio-shelf-update.timer
   ```
