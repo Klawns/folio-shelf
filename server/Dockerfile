@@ -5,7 +5,7 @@ ARG TARGETARCH
 ARG TARGETVARIANT
 ARG APP_VERSION=dev
 WORKDIR /src
-COPY go.mod catalog.go main.go metadata.go cover.go version.go ./
+COPY go.mod *.go ./
 RUN --mount=type=cache,target=/root/.cache/go-build set -eu; \
     if [ "$TARGETARCH" = arm ]; then variant="${TARGETVARIANT:-v7}"; export GOARM="${variant#v}"; fi; \
     CGO_ENABLED=0 GOOS="$TARGETOS" GOARCH="$TARGETARCH" go build -p 2 -trimpath -ldflags="-X main.applicationVersion=$APP_VERSION" -o /out/obsidian-library .
