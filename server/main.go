@@ -16,7 +16,15 @@ import (
 	"time"
 )
 
-const pdfWriteTimeout = 5 * time.Minute
+const (
+	pdfWriteTimeout       = 5 * time.Minute
+	maxPublicURLLength    = 300
+	bookIDLength          = 36
+	maxConcurrentReads    = 4
+	maxConcurrentPDFWork  = 1
+	readHeaderTimeout     = 5 * time.Second
+	idleConnectionTimeout = 60 * time.Second
+)
 
 var errCatalogChanged = errors.New("catalog changed during scan")
 
@@ -114,7 +122,7 @@ func main() {
 	origin.Path, origin.RawPath = "", ""
 	origin.Host = strings.ToLower(strings.TrimSuffix(origin.Host, ":443"))
 	publicURL := origin.String()
-	if len(publicURL)+len("/api/v1/books//file")+36 > 300 {
+	if len(publicURL)+len("/api/v1/books//file")+bookIDLength > maxPublicURLLength {
 		log.Fatal("LIBRARY_PUBLIC_URL is too long for PDF++ references")
 	}
 	address := env("LIBRARY_LISTEN", "127.0.0.1:8091")
@@ -126,7 +134,7 @@ func main() {
 	if err != nil || interval < time.Minute {
 		log.Fatal("LIBRARY_SCAN_INTERVAL must be at least one minute")
 	}
-	s := &service{root: env("LIBRARY_ROOT", "/srv/biblioteca/livros"), marker: ".obsidian-library", reads: make(chan struct{}, 4)}
+	s := &service{root: env("LIBRARY_ROOT", "/srv/biblioteca/livros"), marker: ".obsidian-library", reads: make(chan struct{}, maxConcurrentReads)}
 	indexPath := env("LIBRARY_INDEX", "/var/lib/obsidian-library/catalog.json")
 	s.indexPath = indexPath
 	s.covers = filepath.Join(filepath.Dir(indexPath), "covers")
@@ -136,7 +144,7 @@ func main() {
 		coverTool, _ = exec.LookPath("pdftoppm")
 	}
 	s.coverTool = coverTool
-	s.pdfWork = make(chan struct{}, 1)
+	s.pdfWork = make(chan struct{}, maxConcurrentPDFWork)
 	previous, err := loadIndex(indexPath)
 	if err != nil {
 		log.Fatal("could not load catalog index")
@@ -223,7 +231,7 @@ func main() {
 			<-tick.C
 		}
 	}()
-	server := &http.Server{Addr: address, Handler: s.routes(os.Getenv("LIBRARY_PDF_ORIGIN")), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
+	server := &http.Server{Addr: address, Handler: s.routes(os.Getenv("LIBRARY_PDF_ORIGIN")), ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: idleConnectionTimeout}
 	log.Fatal(server.ListenAndServe())
 }
 

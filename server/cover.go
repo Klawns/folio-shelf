@@ -13,7 +13,10 @@ import (
 	"strings"
 )
 
-const maxSidecarSize = 5 << 20
+const (
+	maxSidecarSize = 5 << 20
+	maxCoverDimension = 4000
+)
 
 func coverSidecars(path string) []string {
 	stem := strings.TrimSuffix(path, filepath.Ext(path))
@@ -54,7 +57,7 @@ func serveSidecarFile(w http.ResponseWriter, r *http.Request, root *os.Root, nam
 		return false
 	}
 	config, kind, err := image.DecodeConfig(io.LimitReader(file, maxSidecarSize))
-	if err != nil || config.Width < 1 || config.Height < 1 || config.Width > 4000 || config.Height > 4000 {
+	if err != nil || config.Width < 1 || config.Height < 1 || config.Width > maxCoverDimension || config.Height > maxCoverDimension {
 		return false
 	}
 	w.Header().Set("Content-Type", "image/"+kind)

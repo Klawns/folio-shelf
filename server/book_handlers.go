@@ -11,6 +11,7 @@ import (
 )
 
 const catalogPageSize = 100
+const pdfSignatureBytes = 1024
 
 func (s *service) deleteMissingBook(w http.ResponseWriter, r *http.Request) {
 	if !s.ready.Load() {
@@ -154,7 +155,7 @@ func (s *service) serveFile(w http.ResponseWriter, r *http.Request, entry record
 		http.Error(w, "Catalog update required", http.StatusServiceUnavailable)
 		return
 	}
-	var signature [1024]byte
+	var signature [pdfSignatureBytes]byte
 	n, _ := file.ReadAt(signature[:], 0)
 	if !bytes.Contains(signature[:n], []byte("%PDF-")) {
 		http.Error(w, "Invalid PDF", http.StatusUnsupportedMediaType)

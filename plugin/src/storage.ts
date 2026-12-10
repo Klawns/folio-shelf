@@ -1,6 +1,6 @@
 import { App, parseYaml, TFile, TFolder } from "obsidian";
 import {
-	Book, LEGACY_ROOT, Progress, ROOT,
+	Book, LEGACY_ROOT, MAX_REFERENCE_BYTES, Progress, ROOT,
 	bookFileName, idPattern, studyFolder, validProgress,
 } from "./model";
 import { StudyNoteOperations } from "./study-notes";

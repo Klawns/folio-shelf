@@ -12,6 +12,10 @@ import { CatalogSyncService, LocalCatalogState } from "./catalog-sync";
 import { LibraryUpdateController } from "./update-controller";
 
 const LOCAL_FOLDER_KEY = "obsidian-library-local-folder";
+const VIEWER_PAGE_SAVE_INTERVAL_MS = 1_000;
+const REMOTE_REFRESH_INTERVAL_MS = 60_000;
+const RELOAD_DEBOUNCE_MS = 150;
+const REFERENCE_YIELD_INTERVAL = 20;
 const LOCAL_SCAN_INTERVAL_MS = 30_000;
 
 interface LocalCatalogSnapshot {
@@ -252,7 +256,7 @@ export default class LibraryPlugin extends Plugin {
 						const linked = this.storage.folderReference(personals.get(book.id));
 						if (linked && source === this.books) await this.storage.ensureReference(book, linked);
 					} catch { failed = true; }
-					if (index % 20 === 0) await new Promise(resolve => window.setTimeout(resolve, 0));
+					if (index % REFERENCE_YIELD_INTERVAL === 0) await new Promise(resolve => window.setTimeout(resolve, 0));
 				}
 			} while (!this.stopped && !this.migrating && !this.dataMigration
 				&& (this.regenerateAgain || source !== this.books));

@@ -1,7 +1,7 @@
 import { ItemView, Menu, Modal, Platform, Setting, SuggestModal, TFile, WorkspaceLeaf, setIcon, setTooltip } from "obsidian";
 import type LibraryPlugin from "./main";
 import type { UseExistingLibrary } from "./migration";
-import { Book, Progress, endpoint, readingProgress, studyFolder } from "./model";
+import { Book, MAX_PROGRESS_PERCENT, Progress, endpoint, readingProgress, studyFolder } from "./model";
 import { CatalogPendingError } from "./remote";
 import type { Personal } from "./storage";
 import { renderLibrarySourceSettings } from "./settings";
@@ -24,6 +24,10 @@ export class BookDetailsView extends ItemView {
 }
 
 const PAGE_SIZE = 10;
+const MINUTE_MS = 60 * 1000;
+const HOUR_MS = 60 * MINUTE_MS;
+const DAY_MS = 24 * HOUR_MS;
+const FILTER_DEBOUNCE_MS = 300;
 const unreadProgress = readingProgress([]);
 const STATUSES: FilterOption[] = [["", "All statuses"], ["reading", "Reading"], ["new", "Unread"], ["done", "Finished"], ["favorite", "Favorites"]];
 const SORTS: FilterOption[] = [["title", "Title"], ["author", "Author"], ["reading", "Last read"], ["added", "Recently added"]];
@@ -248,9 +252,9 @@ export class LibraryView extends ItemView {
 		if (!this.plugin.connected) return "Removal paused while the library source is unavailable";
 		const started = book.missingSince ? Date.parse(book.missingSince) : Date.now();
 		const remaining = Math.max(0, MISSING_RETENTION_MS - Math.max(0, Date.now() - started));
-		if (remaining < 60 * 60 * 1000) return "Removal in " + Math.max(1, Math.ceil(remaining / (60 * 1000))) + " min";
-		if (remaining < 24 * 60 * 60 * 1000) return "Removal in " + Math.ceil(remaining / (60 * 60 * 1000)) + " hr";
-		return "Removal in " + Math.ceil(remaining / (24 * 60 * 60 * 1000)) + " days";
+		if (remaining < HOUR_MS) return "Removal in " + Math.max(1, Math.ceil(remaining / MINUTE_MS)) + " min";
+		if (remaining < DAY_MS) return "Removal in " + Math.ceil(remaining / HOUR_MS) + " hr";
+		return "Removal in " + Math.ceil(remaining / DAY_MS) + " days";
 	}
 
 	private title(book: Book): string { return this.personals.get(book.id)?.customTitle || book.title; }
@@ -344,7 +348,7 @@ export class LibraryView extends ItemView {
 		label.createSpan({ text: showPage || !progress || progress.completed || book.availability === "missing" ? status : "" });
 		if (percent !== undefined && book.availability !== "missing") {
 			label.createSpan({ text: percent + "%" });
-			row.createEl("progress", { attr: { value: percent, max: 100, "aria-label": "Reading progress" } });
+			row.createEl("progress", { attr: { value: percent, max: MAX_PROGRESS_PERCENT, "aria-label": "Reading progress" } });
 		}
 	}
 
@@ -1095,7 +1099,7 @@ export function renderLibrarySettings(container: HTMLElement, plugin: LibraryPlu
 		timer = window.setTimeout(() => {
 			void plugin.saveSettings().then(() => feedback.setText(""), error => feedback.setText(
 				error instanceof Error ? error.message : "Could not save preferences."));
-		}, 300);
+		}, FILTER_DEBOUNCE_MS)
 	};
 	new Setting(notes).setName("Notes folder").setDesc("Location for new study notes.")
 		.addText(input => {

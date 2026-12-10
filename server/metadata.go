@@ -16,9 +16,13 @@ import (
 )
 
 const (
-	maxCoverSize = 256 << 10
-	coverVersion = 2
-	coverPixels  = "480"
+	maxCoverSize           = 256 << 10
+	coverVersion           = 2
+	coverPixels            = "480"
+	pdfToolTimeout         = 15 * time.Second
+	maxMetadataValueLength = 512
+	pdfToolOutputLimit     = 64 << 10
+	enrichmentBatchSize    = 8
 )
 
 type limitedOutput struct {
@@ -39,7 +43,7 @@ func pdfTool(file *os.File, executable string, outputLimit int, args ...string) 
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), pdfToolTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, executable, append(args, "/proc/self/fd/3")...)
 	cmd.ExtraFiles = []*os.File{file}
@@ -59,7 +63,7 @@ func applyPDFInfo(entry *record, output []byte) {
 			continue
 		}
 		value = strings.Join(strings.Fields(strings.ToValidUTF8(value, "")), " ")
-		if value == "" || len(value) > 512 {
+		if value == "" || len(value) > maxMetadataValueLength {
 			continue
 		}
 		switch key {
@@ -147,7 +151,7 @@ func (s *service) enrich(previous index, indexPath string, infoTool, coverTool s
 		}
 		if s.enrichBook(root, entry, infoTool, coverTool) {
 			changed++
-			if changed == 8 {
+			if changed == enrichmentBatchSize {
 				commit()
 			}
 		}
@@ -168,7 +172,7 @@ func (s *service) enrichBook(root *os.Root, entry *record, infoTool, coverTool s
 	}
 	changed := false
 	if !entry.MetadataScanned {
-		output, err := runPDFTool(file, infoTool, 64<<10, "-enc", "UTF-8")
+		output, err := runPDFTool(file, infoTool, pdfToolOutputLimit, "-enc", "UTF-8")
 		if err == nil {
 			applyPDFInfo(entry, output)
 			entry.MetadataScanned = true
