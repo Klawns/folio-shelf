@@ -8,7 +8,7 @@ import { LibraryStorage, Personal } from "./storage";
 import { BookDetailsView, DETAILS_VIEW, LibraryView, VIEW, renderLibrarySettings } from "./view";
 import { PDFPlusAdapter } from "./pdf-plus";
 import { PageSample, capturePage } from "./progress-capture";
-import { pausedDuration, reconcileMissingBooks } from "./missing";
+import { CatalogSyncService, LocalCatalogState } from "./catalog-sync";
 
 const LOCAL_FOLDER_KEY = "obsidian-library-local-folder";
 const LOCAL_SCAN_INTERVAL_MS = 30_000;
@@ -53,6 +53,7 @@ export default class LibraryPlugin extends Plugin {
 	private pageSample?: PageSample;
 	private savingViewerPage = false;
 	private readonly pdfPlus = new PDFPlusAdapter();
+	private syncService?: CatalogSyncService;
 
 	async onload(): Promise<void> {
 		const settings = await this.loadData();
@@ -299,25 +300,44 @@ export default class LibraryPlugin extends Plugin {
 		this.app.saveLocalStorage(this.localCatalogKey(folder), { ...previous, pausedAt: Date.now() });
 	}
 
+	private saveLocalCatalogSnapshot(folder: string, state: LocalCatalogState): void {
+		this.app.saveLocalStorage(this.localCatalogKey(folder), state);
+	}
+
+	private localIdentities(folder: string): unknown {
+		return this.app.loadLocalStorage(this.localIdentitiesKey(folder));
+	}
+
+	private saveLocalIdentities(folder: string, identities: unknown): void {
+		this.app.saveLocalStorage(this.localIdentitiesKey(folder), identities);
+	}
+
+	private catalogSync(): CatalogSyncService {
+		return this.syncService ??= new CatalogSyncService({
+			storage: this.storage,
+			scanInterval: LOCAL_SCAN_INTERVAL_MS,
+			getLocalFolder: () => this.localFolder,
+			getBooks: () => this.books,
+			getCatalogIdentity: () => this.catalogIdentity,
+			setConnected: connected => { this.connected = connected; },
+			setLastRefresh: value => { this.lastRefresh = value; },
+			setError: error => { this.error = error; },
+			setBooks: books => this.setBooks(books),
+			applyCatalog: (origin, state) => this.applyCatalog(origin, state),
+			hasCatalog: (origin, version) => this.hasCatalog(origin, version),
+			reconcileReferences: (books, owns) => this.reconcileReferences(books, owns),
+			regenerateReferences: () => { void this.regenerateReferences(); },
+			localCatalogSnapshot: folder => this.localCatalogSnapshot(folder),
+			saveLocalCatalogSnapshot: (folder, state) => this.saveLocalCatalogSnapshot(folder, state),
+			localIdentities: folder => this.localIdentities(folder),
+			saveLocalIdentities: (folder, identities) => this.saveLocalIdentities(folder, identities),
+			previousURLs: provider => id => provider.previousURLs(id),
+			supersededVersions: this.supersededVersions,
+		});
+	}
+
 	private async publishLocalCatalog(provider: LocalLibraryProvider, state: Awaited<ReturnType<LocalLibraryProvider["readCatalog"]>>) {
-		const now = Date.now();
-		const previous = this.localCatalogSnapshot(state.folder);
-		const pausedFor = pausedDuration(previous?.lastSuccessfulScan, previous?.pausedAt, now, LOCAL_SCAN_INTERVAL_MS);
-		const books = reconcileMissingBooks(state.books, previous?.books ?? [], now, pausedFor);
-		this.app.saveLocalStorage(this.localCatalogKey(state.folder), { books, lastSuccessfulScan: now });
-		const key = this.localIdentitiesKey(state.folder);
-		if (JSON.stringify(this.app.loadLocalStorage(key)) !== JSON.stringify(state.identities)) {
-			this.app.saveLocalStorage(key, state.identities);
-		}
-		this.setBooks(books);
-		await this.reconcileReferences(books, (id, url) => provider.ownsReference(state.folder, id, url));
-		try {
-			await this.storage.retargetLocalReferences(books, id => provider.previousURLs(id));
-		} catch {
-			this.error = "Could not update some moved PDF references. Refresh the library to retry.";
-		}
-		this.connected = true;
-		this.lastRefresh = new Date();
+		await this.catalogSync().publishLocalCatalog(provider, state);
 	}
 
 	private refreshOpenLibrary(local: boolean): void {
@@ -390,42 +410,11 @@ export default class LibraryPlugin extends Plugin {
 	}
 
 	private async readRemoteCatalog(origin: string, provider: RemoteLibraryProvider) {
-		const version = await provider.checkVersion();
-		return version && !this.localFolder && this.hasCatalog(origin, version)
-			? { version, books: this.books }
-			: provider.readCatalog();
+		return this.catalogSync().readRemoteCatalog(origin, provider);
 	}
 
 	private async publishRemoteCatalog(origin: string, state: { version: string; books: Book[] }, provider: RemoteLibraryProvider) {
-		const previousBooks = this.books;
-		const previous = this.catalogIdentity;
-		if (previous?.origin === origin && previous.version !== state.version) {
-			const versions = this.supersededVersions.get(origin) ?? new Set<string>();
-			versions.add(previous.version);
-			this.supersededVersions.set(origin, versions);
-		}
-		this.supersededVersions.get(origin)?.delete(state.version);
-		const changed = !this.hasCatalog(origin, state.version);
-		if (changed) await this.restoreReplacedBooks(previousBooks, state.books);
-		this.applyCatalog(origin, state);
-		this.connected = true;
-		this.lastRefresh = new Date();
-		await this.reconcileReferences(state.books, (id, url) => provider.ownsReference(id, url));
-		if (changed) void this.regenerateReferences();
-	}
-
-	private async restoreReplacedBooks(previousBooks: Book[], nextBooks: Book[]): Promise<void> {
-		if (!previousBooks.length || !nextBooks.length) return;
-		const hidden = this.storage.deletedBookIds();
-		if (!hidden.size) return;
-		const nextById = new Map(nextBooks.map(book => [book.id, book]));
-		const replaced = previousBooks.flatMap(previous => {
-			const next = nextById.get(previous.id);
-			if (!next || previous.source !== undefined || !hidden.has(previous.id) || !previous.etag) return [];
-			return next.source === undefined && next.availability === "available"
-				&& (previous.availability === "missing" || (next.etag && next.etag !== previous.etag)) ? [previous] : [];
-		});
-		await Promise.all(replaced.map(book => this.storage.restoreDeletedBook(book.id)));
+		await this.catalogSync().publishRemoteCatalog(origin, state, provider);
 	}
 
 	private async refreshCatalog(origin: string): Promise<void> {
@@ -779,4 +768,5 @@ class LibrarySettings extends PluginSettingTab {
 		}];
 	}
 }
+
 
