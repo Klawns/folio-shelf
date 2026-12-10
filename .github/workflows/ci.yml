@@ -70,6 +70,9 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
       - name: Generate image tags
         id: metadata
         uses: docker/metadata-action@v5
