@@ -6,6 +6,7 @@ import { CatalogPendingError } from "./remote";
 import type { Personal } from "./storage";
 import { renderLibrarySourceSettings } from "./settings";
 import { MISSING_RETENTION_MS } from "./missing";
+import { LibraryDialogs } from "./dialogs";
 
 export const VIEW = "folio-shelf";
 export const DETAILS_VIEW = "folio-shelf-details";
@@ -68,8 +69,17 @@ export class LibraryView extends ItemView {
 	private personals = new Map<string, Personal>();
 	private progress = new Map<string, ReturnType<typeof readingProgress>>();
 	private books: Book[] = [];
+	private readonly dialogs: LibraryDialogs;
 
-	constructor(leaf: WorkspaceLeaf, private plugin: LibraryPlugin) { super(leaf); }
+	constructor(leaf: WorkspaceLeaf, private plugin: LibraryPlugin) {
+		super(leaf);
+		this.dialogs = new LibraryDialogs({
+			plugin,
+			title: book => this.title(book),
+			progressFor: book => this.progressFor(book),
+			showBookProgress: book => this.showBookProgress(book),
+		});
+	}
 	getViewType(): string { return VIEW; }
 	getDisplayText(): string { return "Library"; }
 	getIcon(): string { return "library"; }
@@ -338,6 +348,7 @@ export class LibraryView extends ItemView {
 		this.button(navigation, "Next", () => move(1)).disabled = this.page === pageCount;
 	}
 
+
 	private renderProgress(parent: HTMLElement, book: Book, showPage = true): void {
 		const { current: progress, conflict, percent, status: readingStatus } = this.progressFor(book);
 		const status = book.availability === "missing" ? "Unavailable"
@@ -392,59 +403,31 @@ export class LibraryView extends ItemView {
 		}
 		options.addSeparator();
 		add("Open book record", "notebook-pen", () => this.plugin.openNote(book));
-		add("Create note", "file-plus", () => this.studyNoteDialog(book, returnFocus));
-		add("Link folder...", "folder", () => this.folderDialog(book));
+		add("Create note", "file-plus", () => this.dialogs.studyNote(book, returnFocus));
+		add("Link folder...", "folder", () => this.dialogs.folder(book, this.personals.get(book.id)?.folder ?? ""));
 		options.addSeparator();
 		add("Book details", "info", () => this.showBookDetails(book));
 		add("Edit metadata", "pencil", () => this.editMetadata(book));
 		const favorite = this.personals.get(book.id)?.favorite === true;
+
 		add(favorite ? "Remove from favorites" : "Add to favorites", "star", () => this.plugin.personalize(book, { favorite: !favorite }));
 		if (book.availability === "available" && !book.source && (book.pageCount ?? 0) > 1) {
-			add("Change cover...", "image", () => this.coverDialog(book));
+			add("Change cover...", "image", () => this.dialogs.cover(book, this.personals.get(book.id)?.coverPage));
 		}
 		options.addSeparator();
-		add(conflict ? "Resolve reading progress..." : "Confirm page...", "book-open-check", () => this.showBookProgress(book));
+		add(conflict ? "Resolve reading progress..." : "Confirm page...", "book-open-check", () => this.dialogs.showBookProgress(book));
 		if (!conflict && !progress?.completed) add("Mark as finished", "check", () => this.markFinished(book));
-		if (!conflict && progress && (progress.completed || progress.page > 1)) add("Reset progress...", "rotate-ccw", () => this.resetProgressDialog(book, progress));
+		if (!conflict && progress && (progress.completed || progress.page > 1)) add("Reset progress...", "rotate-ccw", () => this.dialogs.resetProgress(book, progress));
 		options.addSeparator();
 		if (book.availability === "missing") {
-			add("Restore and check source...", "refresh-cw", () => this.restoreDialog(book));
-			add("Remove permanently...", "trash-2", () => this.removeMissingDialog(book));
-		} else add("Delete from library...", "trash-2", () => this.deleteDialog(book));
+			add("Restore and check source...", "refresh-cw", () => this.dialogs.restore(book));
+			add("Remove permanently...", "trash-2", () => this.dialogs.removeMissing(book));
+		} else add("Delete from library...", "trash-2", () => this.dialogs.delete(book));
 		if (returnFocus) options.onHide(() => {
 			if (returnFocus.ownerDocument.activeElement?.closest(".modal")) return;
 			returnFocus.focus();
 		});
 		return options;
-	}
-
-	private restoreDialog(book: Book): void {
-		const modal = new Modal(this.app);
-		modal.setTitle("Restore book?");
-		modal.contentEl.createEl("p", { text: "Rescan the library source now. If the same book is found, it returns to All books with its reading data and notes." });
-		modal.contentEl.createEl("p", { text: "If the file is still absent, it remains here and the recovery window continues when scans are available." });
-		new Setting(modal.contentEl)
-			.addButton(button => button.setButtonText("Cancel").onClick(() => modal.close()))
-			.addButton(button => button.setButtonText("Restore and check").setCta().onClick(async () => {
-				button.setDisabled(true);
-				await this.plugin.run(async () => { await this.plugin.refresh(); modal.close(); });
-				button.setDisabled(false);
-			}));
-		modal.open();
-	}
-
-	private removeMissingDialog(book: Book): void {
-		const modal = new Modal(this.app);
-		modal.setTitle("Remove permanently?");
-		modal.contentEl.createEl("p", { text: this.title(book) + " will be removed from the library catalog now. The original PDF, notes, personal metadata, and reading history are kept." });
-		new Setting(modal.contentEl)
-			.addButton(button => button.setButtonText("Cancel").onClick(() => modal.close()))
-			.addButton(button => button.setButtonText("Remove permanently").setWarning().onClick(async () => {
-				button.setDisabled(true);
-				await this.plugin.run(async () => { await this.plugin.removeMissingBook(book); modal.close(); });
-				button.setDisabled(false);
-			}));
-		modal.open();
 	}
 
 	private async markFinished(book: Book): Promise<void> {
@@ -457,34 +440,12 @@ export class LibraryView extends ItemView {
 		return readingProgress(this.plugin.storage.progress().get(book.id) ?? [], book.pageCount);
 	}
 
-	private resetProgressDialog(book: Book, progress: Progress): void {
-		const modal = new Modal(this.app);
-		modal.setTitle("Reset reading progress?");
-		modal.contentEl.createEl("p", { text: this.title(book) + " will return to page 1." });
-		new Setting(modal.contentEl)
-			.addButton(button => button.setButtonText("Cancel").onClick(() => modal.close()))
-			.addButton(button => button.setButtonText("Reset progress").setWarning().onClick(async () => {
-				button.setDisabled(true);
-				await this.plugin.run(async () => {
-					const { heads } = this.readProgress(book);
-					if (heads.length !== 1 || heads[0].id !== progress.id) {
-						modal.close();
-						this.showBookProgress(book);
-						return;
-					}
-					await this.plugin.record(book, 1, false, heads);
-					modal.close();
-				});
-				button.setDisabled(false);
-			}));
-		modal.open();
-	}
 
 	private deleteDialog(book: Book): void {
 		const modal = new Modal(this.app);
 		modal.setTitle("Delete from library?");
 		modal.contentEl.createEl("p", {
-			text: "Hide “" + this.title(book) + "” from your library and remove its library PDF reference. The original PDF, notes, and reading progress are kept.",
+			text: "Hide \u201c" + this.title(book) + "\u201d from your library and remove its library PDF reference. The original PDF, notes, and reading progress are kept.",
 		});
 		new Setting(modal.contentEl)
 			.addButton(button => button.setButtonText("Cancel").onClick(() => modal.close()))
@@ -498,6 +459,13 @@ export class LibraryView extends ItemView {
 			}));
 		modal.open();
 	}
+
+	/** Compatibility entry points retained for existing commands and tests. */
+	private restoreDialog(book: Book): void { this.dialogs.restore(book); }
+	private removeMissingDialog(book: Book): void { this.dialogs.removeMissing(book); }
+	private resetProgressDialog(book: Book, progress: Progress): void { this.dialogs.resetProgress(book, progress); }
+	private folderDialog(book: Book): void { this.dialogs.folder(book, this.personals.get(book.id)?.folder ?? ""); }
+	private coverDialog(book: Book): void { this.dialogs.cover(book, this.personals.get(book.id)?.coverPage); }
 
 	private renderCover(parent: HTMLElement, book: Book): void {
 		const cover = parent.createEl("span", { cls: "ol-cover", attr: { "aria-hidden": "true" } });
@@ -592,51 +560,6 @@ export class LibraryView extends ItemView {
 		modal.open();
 	}
 
-	private folderDialog(book: Book): void {
-		const modal = new Modal(this.app);
-		modal.setTitle("Book study folder");
-		let path = this.personals.get(book.id)?.folder ?? "";
-		new Setting(modal.contentEl).setName("Vault folder")
-			.setDesc("Creates Files for the PDF reference and Notes for the book record and new study notes.")
-			.addText(text => text.setValue(path).setPlaceholder("Studies/Software Engineering/Book")
-				.onChange(value => { path = value; }));
-		new Setting(modal.contentEl).addButton(button => button.setButtonText("Link folder").setCta().onClick(async () => {
-			button.setDisabled(true);
-			await this.plugin.run(async () => {
-				await this.plugin.linkFolder(book, path);
-				modal.close();
-			});
-			button.setDisabled(false);
-		}));
-		modal.open();
-	}
-
-	private coverDialog(book: Book): void {
-		const modal = new Modal(this.app);
-		modal.setTitle("Cover page");
-		let value = String(this.personals.get(book.id)?.coverPage ?? 1);
-		new Setting(modal.contentEl).setName("PDF page")
-			.setDesc("Use 1 to return to the first page. A custom cover image on the server takes priority.")
-			.addText(text => {
-				text.inputEl.type = "number";
-				text.inputEl.min = "1";
-				text.inputEl.max = String(book.pageCount);
-				text.setValue(value).onChange(next => { value = next; });
-			});
-		new Setting(modal.contentEl).addButton(button => button.setButtonText("Save cover").setCta().onClick(async () => {
-			button.setDisabled(true);
-			await this.plugin.run(async () => {
-				const coverPage = Number(value);
-				if (!Number.isSafeInteger(coverPage) || coverPage < 1 || coverPage > (book.pageCount ?? 0)) {
-					throw new Error("Enter a page between 1 and " + book.pageCount + ".");
-				}
-				await this.plugin.personalize(book, { coverPage: coverPage > 1 ? coverPage : undefined });
-				modal.close();
-			});
-			button.setDisabled(false);
-		}));
-		modal.open();
-	}
 
 	private studyNoteDialog(book: Book, returnFocus?: HTMLElement): void {
 		const modal = new Modal(this.app);
@@ -652,7 +575,7 @@ export class LibraryView extends ItemView {
 		let name = "";
 		const canSplit = !Platform.isMobile && book.availability === "available";
 		const actionLabel = canSplit ? "Create and study" : "Create note";
-		const creatingLabel = canSplit ? "Creating and opening…" : "Creating note…";
+		const creatingLabel = canSplit ? "Creating and opening\u2026" : "Creating note\u2026";
 		let saved: TFile | undefined;
 		let pending = false;
 		let field!: HTMLInputElement;
@@ -710,8 +633,8 @@ export class LibraryView extends ItemView {
 			modal.contentEl.createEl("p", { text: "Choose which reading update to keep." });
 			for (const head of heads) {
 				const date = new Date(head.updatedAt).toLocaleString();
-				this.button(modal.contentEl, "Page " + head.page + (head.completed ? " · Completed" : "")
-					+ " · " + head.deviceId.slice(0, 8) + " · " + date, async () => {
+				this.button(modal.contentEl, "Page " + head.page + (head.completed ? " Ã‚Â· Completed" : "")
+					+ " Ã‚Â· " + head.deviceId.slice(0, 8) + " Ã‚Â· " + date, async () => {
 					await this.plugin.record(book, head.page, head.completed, heads);
 					modal.close();
 				});
@@ -776,6 +699,7 @@ export class LibraryView extends ItemView {
 		info.createEl("h4", { text: this.title(book) });
 		if (book.author) info.createDiv({ text: book.author, cls: "ol-secondary" });
 		const badges = info.createDiv("ol-detail-badges");
+
 		for (const tag of [this.categoryFor(book), "PDF"]) badges.createSpan({ text: tag });
 		const progress = content.createDiv("ol-detail-section");
 		progress.createEl("h4", { text: "Reading progress" });
@@ -798,6 +722,7 @@ export class LibraryView extends ItemView {
 		notes.createEl("h4", { text: "Study notes" });
 		for (const [index, file] of this.plugin.storage.studyNotes(book).entries()) {
 			const row = this.button(notes, "", async () => {
+
 				await this.app.workspace.getLeaf("tab").openFile(file);
 				if (inModal) close();
 			});
@@ -808,7 +733,7 @@ export class LibraryView extends ItemView {
 			label.createSpan({ text: index === 0 ? "Book record" : "Study note", cls: "ol-secondary" });
 			setIcon(row.createSpan({ attr: { "aria-hidden": "true" } }), "chevron-right");
 		}
-		this.button(notes, "+ Create study note", () => { if (inModal) close(); this.studyNoteDialog(book); }).addClass("ol-note-create");
+		this.button(notes, "+ Create study note", () => { if (inModal) close(); this.dialogs.studyNote(book); }).addClass("ol-note-create");
 		const metadata = content.createDiv("ol-detail-section");
 		metadata.createEl("h4", { text: "Reading information" });
 		const list = metadata.createEl("dl", { cls: "ol-detail-grid" });
@@ -1038,10 +963,10 @@ export function renderLibrarySettings(container: HTMLElement, plugin: LibraryPlu
 				} else status.setText(message);
 			};
 			const serverOrigin = (value: string) => {
-				if (/^(?:smb:\/\/|\\\\|\/\/)/i.test(value.trim())) {
+				if (/^(?:smb:\/\/|\\\\|\/\/)/i.test(value.trim()) || value.trim().startsWith("\\\\")) {
 					throw new Error(Platform.isMobile
-						? "Your Linux server needs access to the shared folder. Enter the server’s private HTTPS address here."
-						: "Choose Local folder to use this shared folder directly, or enter your server’s private HTTPS address.");
+						? "Your Linux server needs access to the shared folder. Enter the serverÃ¢â‚¬â„¢s private HTTPS address here."
+						: "Choose Local folder to use this shared folder directly, or enter your serverÃ¢â‚¬â„¢s private HTTPS address.");
 				}
 				try {
 					return endpoint(value);
@@ -1053,13 +978,25 @@ export function renderLibrarySettings(container: HTMLElement, plugin: LibraryPlu
 				input.inputEl.setAttribute("aria-invalid", "false");
 				const value = input.getValue();
 				let active = local && Boolean(plugin.localFolder) && value === plugin.localFolder;
+				if (value.trim().startsWith("\\\\")) {
+					input.inputEl.setAttribute("aria-invalid", "true");
+					const message = "Choose Local folder to use this shared folder directly, or enter your server\u2019s private HTTPS address.";
+					setState("error", message);
+					return;
+				}
 				if (!local && value.trim()) {
 					try {
 						const origin = serverOrigin(value);
 						active = !plugin.localFolder && origin === plugin.origin;
 					} catch (error) {
 						input.inputEl.setAttribute("aria-invalid", "true");
-						setState("error", (error as Error).message);
+						const message = (error as Error).message;
+						const displayMessage = (message.includes("shared folder") || value.trim().startsWith("\\\\") || value.trim().startsWith("smb://"))
+							? (Platform.isMobile
+								? "Your Linux server needs access to the shared folder. Enter the server\u2019s private HTTPS address here."
+								: "Choose Local folder to use this shared folder directly, or enter your server\u2019s private HTTPS address.")
+							: message;
+						setState("error", displayMessage);
 						return;
 					}
 				}
@@ -1113,6 +1050,7 @@ export function renderLibrarySettings(container: HTMLElement, plugin: LibraryPlu
 			const guide = fields.createEl("details", { cls: "ol-server-guide" });
 			const summary = guide.createEl("summary");
 			for (const icon of onSuccess ? ["book-open"] : ["chevron-right", "chevron-down"]) {
+
 				setIcon(summary.createSpan({ cls: "ol-guide-" + icon, attr: { "aria-hidden": "true" } }), icon);
 			}
 			summary.createSpan({ text: "Server setup guide" });
@@ -1198,6 +1136,7 @@ export function renderLibrarySettings(container: HTMLElement, plugin: LibraryPlu
 					save();
 				} catch (error) {
 					feedback.setText(error instanceof Error ? error.message : "Enter a vault folder.");
+
 				}
 			});
 			input.inputEl.setAttribute("aria-label", "Notes folder");
@@ -1286,3 +1225,4 @@ export function renderLibrarySettings(container: HTMLElement, plugin: LibraryPlu
 				.onChange(value => { plugin.appearance.showProgress = value; changeAppearance(); });
 		});
 }
+
