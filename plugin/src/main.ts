@@ -9,6 +9,7 @@ import { BookDetailsView, DETAILS_VIEW, LibraryView, VIEW, renderLibrarySettings
 import { PDFPlusAdapter } from "./pdf-plus";
 import { PageSample, capturePage } from "./progress-capture";
 import { CatalogSyncService, LocalCatalogState } from "./catalog-sync";
+import { LibraryUpdateController } from "./update-controller";
 
 const LOCAL_FOLDER_KEY = "obsidian-library-local-folder";
 const LOCAL_SCAN_INTERVAL_MS = 30_000;
@@ -54,6 +55,7 @@ export default class LibraryPlugin extends Plugin {
 	private savingViewerPage = false;
 	private readonly pdfPlus = new PDFPlusAdapter();
 	private syncService?: CatalogSyncService;
+	private updateController?: LibraryUpdateController;
 
 	async onload(): Promise<void> {
 		const settings = await this.loadData();
@@ -117,16 +119,15 @@ export default class LibraryPlugin extends Plugin {
 		this.app.workspace.onLayoutReady(() => {
 			if (this.stopped) return;
 			this.layoutReady = true;
-			this.registerInterval(window.setInterval(() => void this.run(() => this.saveViewerPage()), 1000));
-			this.registerInterval(window.setInterval(() => this.refreshOpenLibrary(true), 30_000));
-			this.registerInterval(window.setInterval(() => this.refreshOpenLibrary(false), 60_000));
-			const update = (path: string) => {
-				if (this.dataMigration || this.migrating || !path.startsWith(this.storage.statePath + "/")) return;
-				this.snapshotDirty ||= path === this.storage.snapshotPath;
-				this.referencesDirty ||= path.startsWith(this.storage.personalPath) || this.storage.isDeletionMarker(path);
-				window.clearTimeout(this.reloadTimer);
-				this.reloadTimer = window.setTimeout(() => {
-					if (this.migrating || this.dataMigration) return;
+			this.updateController = new LibraryUpdateController(this.app, {
+				statePath: this.storage.statePath,
+				isBlocked: () => this.dataMigration !== undefined || this.migrating || this.stopped,
+				isDeletionMarker: path => this.storage.isDeletionMarker(path),
+				onStatePathChanged: path => {
+					this.snapshotDirty ||= path === this.storage.snapshotPath;
+					this.referencesDirty ||= path.startsWith(this.storage.personalPath) || this.storage.isDeletionMarker(path);
+				},
+				onDebouncedUpdate: () => {
 					const referencesDirty = this.referencesDirty;
 					this.referencesDirty = false;
 					void this.run(async () => {
@@ -138,36 +139,27 @@ export default class LibraryPlugin extends Plugin {
 							this.redraw();
 						}
 					});
-				}, 150);
-			};
-			this.registerEvent(this.app.metadataCache.on("changed", file => update(file.path)));
-			this.registerEvent(this.app.metadataCache.on("resolve", file => {
-				if (!file.path.startsWith(this.storage.statePath + "/")) this.redrawDetails();
-			}));
-			this.registerEvent(this.app.vault.on("create", file => {
-				if (this.storage.isDeletionMarker(file.path)) update(file.path);
-			}));
-			this.registerEvent(this.app.vault.on("delete", file => {
-				update(file.path);
-				if (file.path.endsWith(".md")) this.redrawDetails();
-			}));
-			this.registerEvent(this.app.vault.on("rename", (file, previous) => {
-				update(previous);
-				update(file.path);
-				if (file.path.endsWith(".md")) this.redrawDetails();
-			}));
-			void this.run(async () => {
-				this.snapshotDirty = true;
-				await this.flushSnapshot();
-				this.redraw();
-				await this.refresh();
-			});
+				},
+				onMetadataResolve: path => {
+					if (!path.startsWith(this.storage.statePath + "/")) this.redrawDetails();
+				},
+				onMarkdownDeleted: () => this.redrawDetails(),
+				refreshOpenLibrary: local => this.refreshOpenLibrary(local),
+				saveViewerPage: () => this.run(() => this.saveViewerPage()),
+				initialRefresh: () => this.run(async () => {
+					this.snapshotDirty = true;
+					await this.flushSnapshot();
+					this.redraw();
+					await this.refresh();
+				}),
+			}, id => this.registerInterval(id), event => this.registerEvent(event));
+			this.updateController.start();
 		});
 	}
 
 	onunload(): void {
 		this.stopped = true;
-		window.clearTimeout(this.reloadTimer);
+		this.updateController?.dispose();
 	}
 
 	async run(action: () => Promise<unknown>): Promise<void> {
