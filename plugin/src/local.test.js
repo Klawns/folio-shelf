@@ -8,6 +8,7 @@ import LibraryPlugin from "./main";
 
 vi.mock("obsidian", () => ({
 	ItemView: class {},
+	Notice: class {},
 	Platform: { isMobile: false, isDesktopApp: true },
 	Plugin: class {},
 	PluginSettingTab: class {},
@@ -17,7 +18,7 @@ vi.mock("obsidian", () => ({
 const sources = process.platform === "win32" && process.env.OBSIDIAN_TEST_UNC === "1"
 	? ["local", "UNC"] : ["local"];
 
-it.each(sources)("indexes and opens external PDFs from a %s path and keeps the source after a failed switch", async source => {
+it.each(sources)("uses a %s PDF folder for reading and notes without a server and keeps it after a failed switch", async source => {
 	const folder = await mkdtemp(join(tmpdir(), "obsidian-library-test-"));
 	try {
 		const category = join(folder, "Computer Science");
@@ -27,7 +28,11 @@ it.each(sources)("indexes and opens external PDFs from a %s path and keeps the s
 		await writeFile(join(folder, "Existing reference.pdf"), "https://books.example.test/book.pdf");
 		const openFile = vi.fn();
 		const reference = { path: "reference.pdf" };
+		const record = { path: "Study/Book.md" };
+		const note = { path: "Study/Chapter 1.md" };
 		const ensureReference = vi.fn().mockResolvedValue(reference);
+		const saveProgress = vi.fn();
+		const createStudyNote = vi.fn().mockResolvedValue(note);
 		const reconcileReferences = vi.fn();
 		const localState = new Map();
 		const plugin = new LibraryPlugin();
@@ -35,9 +40,16 @@ it.each(sources)("indexes and opens external PDFs from a %s path and keeps the s
 			app: {
 				loadLocalStorage: key => localState.get(key),
 				saveLocalStorage: (key, value) => localState.set(key, structuredClone(value)),
-				workspace: { getLeavesOfType: () => [], getLeaf: () => ({ openFile }) },
+				workspace: {
+					getLeavesOfType: () => [], getLeaf: () => ({ openFile }),
+					createLeafBySplit: () => ({ openFile }),
+				},
 			},
-			storage: { personals: () => new Map(), folderReference: () => undefined, ensureReference, reconcileReferences, retargetLocalReferences: vi.fn() },
+			storage: {
+				personals: () => new Map(), folderReference: () => undefined, ensureReference,
+				reconcileReferences, retargetLocalReferences: vi.fn(),
+				saveProgress, note: vi.fn().mockResolvedValue(record), createStudyNote,
+			},
 		});
 		const sourcePath = source === "UNC" ? folder.replace(/^([a-z]):\\/i, "\\\\localhost\\$1$\\") : folder;
 		await plugin.useLocalFolder(sourcePath);
@@ -47,9 +59,17 @@ it.each(sources)("indexes and opens external PDFs from a %s path and keeps the s
 		expect(book.readUrl).toMatch(/^file:\/\/\/.*Book%20%231\.PDF$/);
 		if (source === "UNC") expect(book.readUrl).toMatch(/^file:\/{5}localhost\//i);
 		await plugin.openBook(book);
-		expect(requestUrl).not.toHaveBeenCalled();
 		expect(ensureReference).toHaveBeenCalledWith(book, undefined);
 		expect(openFile).toHaveBeenCalledWith(reference, { active: true });
+		await plugin.record(book, 3, false, []);
+		expect(saveProgress).toHaveBeenCalledWith(expect.objectContaining({ bookId: book.id, page: 3 }));
+		const [saved] = saveProgress.mock.lastCall;
+		await plugin.openBook(book, saved.page);
+		expect(openFile).toHaveBeenLastCalledWith(reference, { active: true, eState: { subpath: "#page=3" } });
+		const studyNote = await plugin.createStudyNote(book, "Chapter 1");
+		expect(createStudyNote).toHaveBeenCalledWith(book, record, "Chapter 1", plugin.studyTemplate);
+		await plugin.openStudyNote(studyNote, book, saved.page);
+		expect(openFile).toHaveBeenLastCalledWith(note, { active: true });
 		await expect(plugin.useLocalFolder(join(sourcePath, "missing"))).rejects.toThrow("Could not scan this folder");
 		if (source === "UNC") {
 			await expect(plugin.useLocalFolder("\\\\localhost\\obsidian-library-missing-test-share"))
@@ -80,6 +100,7 @@ it.each(sources)("indexes and opens external PDFs from a %s path and keeps the s
 		plugin.localFolder = join(sourcePath, "missing");
 		await plugin.refresh();
 		expect(reconcileReferences).toHaveBeenCalledTimes(scans);
+		expect(requestUrl).not.toHaveBeenCalled();
 	} finally {
 		await rm(folder, { recursive: true, force: true });
 	}
