@@ -251,10 +251,11 @@ function testElements(root: TestElement): TestElement[] {
 	return [root, ...root.children.flatMap(testElements)];
 }
 
-type TextNode = { text: string; children: TextNode[] };
+type TextNode = { text?: string; children?: unknown[] };
 
 function renderedText(root: TextNode): string {
-	return [root.text, ...root.children.map(renderedText)].filter(Boolean).join(" ");
+	const children = root.children?.filter((child): child is TextNode => typeof child === "object" && child !== null).map(renderedText) ?? [];
+	return [root.text, ...children].filter((value): value is string => typeof value === "string" && value.length > 0).join(" ");
 }
 
 function pressKey(target: TestElement, key: string, shiftKey = false): void {
@@ -322,23 +323,23 @@ it("renders the library when Obsidian opens the workspace view", async () => {
 	expect(refresh.disabled).toBe(true);
 
 	const content = view.contentEl as unknown as { find: (text: string) => { listeners: Map<string, () => void> } | undefined };
-	expect(renderedText(content)).toContain("Test book 10");
-	expect(renderedText(content)).not.toContain("Test book 11");
-	expect(renderedText(content)).toContain("Page 1 of 2");
-	expect(renderedText(content)).toContain("All books");
-	expect(renderedText(content)).not.toContain("New note");
-	expect(renderedText(content)).toContain("Not started");
+	expect(renderedText(content as unknown as TestElement)).toContain("Test book 10");
+	expect(renderedText(content as unknown as TestElement)).not.toContain("Test book 11");
+	expect(renderedText(content as unknown as TestElement)).toContain("Page 1 of 2");
+	expect(renderedText(content as unknown as TestElement)).toContain("All books");
+	expect(renderedText(content as unknown as TestElement)).not.toContain("New note");
+	expect(renderedText(content as unknown as TestElement)).toContain("Not started");
 	const connection = testElements(view.contentEl as unknown as TestElement)
 		.find(element => element.attrs.get("aria-label") === "Refreshing. Show library connection")!;
 	expect(connection.dataset.connected).toBe("false");
-	expect(renderedText(content)).not.toContain("Open notes");
-	expect(renderedText(content)).toContain("Test author");
+	expect(renderedText(content as unknown as TestElement)).not.toContain("Open notes");
+	expect(renderedText(content as unknown as TestElement)).toContain("Test author");
 	content.find("Next")!.listeners.get("click")!();
-	expect(renderedText(content)).toContain("Page 2 of 2");
-	expect(renderedText(content)).toContain("Test book 11");
-	expect(renderedText(content)).not.toContain("Test book 12");
+	expect(renderedText(content as unknown as TestElement)).toContain("Page 2 of 2");
+	expect(renderedText(content as unknown as TestElement)).toContain("Test book 11");
+	expect(renderedText(content as unknown as TestElement)).not.toContain("Test book 12");
 	content.find("Previous")!.listeners.get("click")!();
-	expect(renderedText(content)).toContain("Page 1 of 2");
+	expect(renderedText(content as unknown as TestElement)).toContain("Page 1 of 2");
 });
 
 it("exposes accessible native controls for search, cards, and pagination", async () => {
