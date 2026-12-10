@@ -10,6 +10,24 @@ permissions:
   contents: read
 
 jobs:
+  secret-scan:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan Git history
+        run: |
+          docker run --rm --network none \
+            --volume "$GITHUB_WORKSPACE:/repo:ro" \
+            --env GIT_CONFIG_COUNT=1 \
+            --env GIT_CONFIG_KEY_0=safe.directory \
+            --env GIT_CONFIG_VALUE_0=/repo \
+            ghcr.io/gitleaks/gitleaks:v8.30.0 \
+            git --log-opts="--all" --redact=100 /repo
+
   plugin:
     name: Plugin tests
     runs-on: ${{ matrix.os }}
@@ -50,7 +68,7 @@ jobs:
   publish-server-image:
     name: Publish server image
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [plugin, server]
+    needs: [plugin, server, secret-scan]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -101,11 +119,12 @@ jobs:
   required-tests:
     name: Project tests
     if: always()
-    needs: [plugin, server]
+    needs: [plugin, server, secret-scan]
     runs-on: ubuntu-latest
     steps:
       - name: Check test results
         env:
           PLUGIN_RESULT: ${{ needs.plugin.result }}
           SERVER_RESULT: ${{ needs.server.result }}
-        run: test "$PLUGIN_RESULT" = success && test "$SERVER_RESULT" = success
+          SECRET_SCAN_RESULT: ${{ needs.secret-scan.result }}
+        run: test "$PLUGIN_RESULT" = success && test "$SERVER_RESULT" = success && test "$SECRET_SCAN_RESULT" = success

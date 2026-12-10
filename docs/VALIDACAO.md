@@ -2,13 +2,13 @@
 
 Registre as versões exatas do Obsidian, PDF++, Fast Note Sync, Raspberry Pi OS e Tailscale antes de começar. Use um vault de teste se o fluxo ainda estiver em configuração.
 
-## Implantação de teste no Pi
+## Validação do servidor em Raspberry Pi
 
-Em 24/11/2026, a imagem multi-stage foi compilada no Raspberry Pi ARMv7 e iniciada com Docker 26.1.5, Compose 2.26.1 e Tailscale 1.104.6. O teste usou o endpoint `/health` da origem privada na Tailnet. O Compose fica em `~/obsidian-library`, com um PDF sintético em `/srv/obsidian-library/books` e o índice em `/var/lib/obsidian-library`.
+Em 24/11/2026, um build local da imagem multi-stage foi executado em um Raspberry Pi ARMv7 com Docker 26.1.5, Compose 2.26.1 e Tailscale 1.104.6. O teste usou um PDF sintético, um diretório separado para o índice e o endpoint `/health` por HTTPS privado.
 
 Um cliente no Windows recebeu HTTPS 200 em `/health`, no catálogo, no download completo e em `HEAD` do PDF. A requisição `Range: bytes=0-7` retornou 206 com `Content-Range: bytes 0-7/606` e o cabeçalho CORS para a origem de teste `capacitor://localhost`. O teste HTTP usou um cliente Node.js. O comportamento do WebView do Obsidian continua pendente.
 
-A montagem dos livros estava somente para leitura. O container usava cerca de 1,35 MiB em repouso com um único livro. Os containers existentes de Uptime Kuma, Fast Note Sync, Pi-hole e Unbound reportavam estado saudável após a implantação. As rotas anteriores do Tailscale Serve em 443 e 8443 permaneceram ativas. A medição de carga com a biblioteca real segue pendente.
+A montagem dos livros estava somente para leitura. O contêiner usava cerca de 1,35 MiB em repouso com um único livro. A medição com bibliotecas maiores segue pendente.
 
 Na atualização 0.2.0, o build multi-stage com Poppler passou no Pi ARMv7. Pela Tailnet, o PDF de teste manteve o UUID anterior, retornou uma página extraída e serviu uma miniatura JPEG de 1.880 bytes com HTTP 200. A resposta parcial do PDF continuou retornando HTTP 206. O vinculo de pastas foi verificado em testes automatizados do plugin e aguarda confirmação no vault real.
 
