@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	maxSidecarSize    = 5 << 20
+	maxSidecarSize = 5 << 20
 	maxCoverDimension = 4000
 )
 
@@ -152,4 +152,3 @@ func serveCachedCover(w http.ResponseWriter, r *http.Request, path string) bool 
 	http.ServeContent(w, r, "cover.jpg", stat.ModTime(), file)
 	return true
 }
-
