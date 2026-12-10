@@ -119,6 +119,21 @@ jobs:
             jq -e '.catalogReady and .version == "0.0.0-ci"'
           curl --fail --silent http://127.0.0.1:8091/api/v1/books |
             jq -e --arg id "$book_id" '.books[0].id == $id'
+      - name: Install from the server release package
+        run: |
+          image=$(docker compose --env-file .env.example config --images)
+          archive="$RUNNER_TEMP/folio-server.tar.gz"
+          sh server/scripts/package-compose.sh "$image" "$archive"
+          mkdir "$RUNNER_TEMP/folio-package" "$RUNNER_TEMP/folio-package-books"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/folio-package"
+          printf '%%PDF-1.7 test fixture\n' > "$RUNNER_TEMP/folio-package-books/book.pdf"
+          cd "$RUNNER_TEMP/folio-package"
+          trap 'sudo docker compose down' EXIT
+          printf '%s\n' "$RUNNER_TEMP/folio-package-books" https://library.example.test '' s |
+            python3 server/scripts/instalar-biblioteca.py
+          test "$(sudo docker compose config --images)" = "$image"
+          test -f state/catalog.json
+          curl --fail --silent http://127.0.0.1:8091/health | jq -e '.catalogReady'
 
   publish-server-image:
     name: Publish server image

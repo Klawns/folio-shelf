@@ -140,8 +140,12 @@ jobs:
     needs: release
     runs-on: ubuntu-latest
     permissions:
+      contents: write
       packages: write
     steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
@@ -156,3 +160,9 @@ jobs:
           image="ghcr.io/${GITHUB_REPOSITORY,,}-server"
           digest=$(docker buildx imagetools inspect --format '{{json .Manifest}}' "$image:sha-$SOURCE_SHA" | jq -er '.digest')
           docker buildx imagetools create --tag "$image:$VERSION" "$image@$digest"
+          sh server/scripts/package-compose.sh "$image@$digest" "$GITHUB_WORKSPACE/folio-shelf-server-$VERSION.tar.gz"
+      - name: Attach the Compose package to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: gh release upload "$VERSION" "folio-shelf-server-$VERSION.tar.gz"

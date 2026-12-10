@@ -39,7 +39,10 @@ def install() -> int:
 
         step = "ler a configuração"
         books = config.local_directory(input("Pasta dos PDFs (caminho absoluto ou Samba local): "))
-        state_input = Path(input("Pasta de estado (caminho absoluto): ").strip())
+        origin = https_origin(input("URL HTTPS privada: "))
+        state_default = config.PROJECT / "state"
+        state_value = input(f"Pasta de estado [Enter para {state_default}]: ").strip()
+        state_input = Path(state_value) if state_value else state_default
         if not state_input.is_absolute():
             raise ValueError("Informe um caminho absoluto para a pasta de estado.")
         state = state_input.resolve()
@@ -49,8 +52,6 @@ def install() -> int:
             raise ValueError("Escolha uma pasta cujo diretório pai já exista.")
         if any(char in str(state) for char in ("'", "\r", "\n")):
             raise ValueError("Use um caminho de estado sem apóstrofos ou quebras de linha.")
-        print("Configure o Tailscale Serve ou seu proxy HTTPS privado conforme docs/server-setup.md.")
-        origin = https_origin(input("URL HTTPS privada: "))
         uid, gid = (os.getuid(), os.getgid()) if os.getuid() else (10001, 10001)
         contents = config.env_with_directory(
             f"LIBRARY_STATE_DIR='{state}'\nLIBRARY_PUBLIC_URL={origin}\nLIBRARY_UID={uid}\nLIBRARY_GID={gid}",
