@@ -98,7 +98,7 @@ Run Compose commands from the repository root. Use `sudo` if your user needs it 
   sudo systemctl enable --now folio-shelf-update.timer
   ```
 
-  The timer checks every five minutes. It waits for the container health check and restores the previous image if the update fails. Check recent runs with `sudo journalctl -u folio-shelf-update.service` and the schedule with `systemctl list-timers folio-shelf-update.timer`.
+  The timer checks every five minutes. It waits until the health check reports `catalogReady: true`. If the image cannot be downloaded, the running container stays in place. If the replacement fails to become ready, the updater restores the previous image and reuses the existing state directory. Keep a separate catalog backup in case a release changes the on-disk format. Check recent runs with `sudo journalctl -u folio-shelf-update.service` and the schedule with `systemctl list-timers folio-shelf-update.timer`.
 - See [advanced configuration](configuration.md#server-options) for scan intervals and cover settings.
 
 ## Backups
