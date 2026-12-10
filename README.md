@@ -20,12 +20,6 @@ Requires Obsidian **1.13.0** or later. Install and enable [PDF++](https://github
 
 Folio Shelf is available in the official Community Plugins directory. Open **Settings → Community plugins**, search for **Folio Shelf**, and select **Install**. If it does not appear in your directory yet, you can use [BRAT](https://github.com/TfTHacker/obsidian42-brat) as an alternative: enable BRAT, choose **Add beta plugin**, and enter `https://github.com/Klawns/folio-shelf`.
 
-### Manual installation
-
-1. Download `manifest.json`, `main.js`, and `styles.css` individually from [GitHub Releases](https://github.com/Klawns/folio-shelf/releases), or [build from source](docs/development.md).
-2. Copy the three files into `.obsidian/plugins/folio-shelf/` inside your vault.
-3. Reload Obsidian and enable **Folio Shelf** under **Settings â†’ Community plugins**.
-
 ## Get started with a local folder
 
 1. Run **Folio Shelf: Open library** from the command palette or select the library icon in the ribbon.
