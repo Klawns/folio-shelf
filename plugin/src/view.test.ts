@@ -82,6 +82,15 @@ vi.mock("obsidian", () => {
 		empty(): void { this.children = []; this.text = ""; }
 		setText(text: string): void { this.empty(); this.text = text; }
 		get focused(): boolean { return focusState.activeElement === this; }
+		get ownerDocument(): { activeElement: Element | undefined } { return { activeElement: focusState.activeElement as Element | undefined }; }
+		closest(selector: string): Element | null {
+			let current: Element | undefined = this;
+			while (current) {
+				if (selector === ".modal" && current.cls.split(/\s+/).includes("modal")) return current;
+				current = current.parentElement;
+			}
+			return null;
+		}
 		focus(): void { focusState.activeElement = this; }
 	}
 
@@ -91,6 +100,7 @@ vi.mock("obsidian", () => {
 			onClose = (): void => {};
 			setTitle(): void {}
 			open(): void {
+				this.contentEl.addClass("modal");
 				this.contentEl.addEventListener("keydown", event => { if (event.key === "Escape") this.close(); });
 				showModal(this.contentEl);
 			}
@@ -125,6 +135,11 @@ vi.mock("obsidian", () => {
 						menuElements.set(title, element);
 						element.addEventListener("click", () => { select(); menuLifecycle.hide?.(); });
 						element.addEventListener("keydown", event => {
+							if (event.key === "Escape") {
+								menuLifecycle.hide?.();
+								event.preventDefault();
+								return;
+							}
 							if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
 							const items = [...menuElements.values()];
 							const index = items.indexOf(element);
@@ -476,7 +491,7 @@ it.each(["modal", "settings"] as const)("loads a desktop folder from the %s sour
 	pressKey(selector as unknown as TestElement, "Enter");
 	expect(selector.getAttribute("aria-expanded")).toBe("true");
 	expect((focusState.activeElement as TestElement).attrs.get("aria-label")).toBe("Local folder");
-	expect(showMenu).toHaveBeenLastCalledWith({ x: 10, y: 54, width: 200, overlap: true, left: false }, undefined);
+	expect(showMenu).toHaveBeenLastCalledWith({ x: 10, y: 54, width: 200, overlap: true, left: false }, expect.any(Object));
 	expect(menuItems.get("Remote server")?.checked).toBe(true);
 	expect(menuItems.get("Local folder")?.checked).toBe(false);
 	pressKey(menuElements.get("Local folder") as TestElement, "Enter");
@@ -739,6 +754,22 @@ it("omits the PDF link action for unavailable books", () => {
 	expect(menuItems.has("Copy PDF link")).toBe(false);
 	menu.bookMenu({ ...book, availability: "available" });
 	expect(menuItems.has("Copy PDF link")).toBe(true);
+});
+
+it("returns keyboard focus to the card action when its options menu closes with Escape", () => {
+	focusState.activeElement = undefined;
+	const book: Book = { ...progressBook, title: "Keyboard guide" };
+	const plugin = { storage: { personals: () => new Map(), progress: () => new Map() } } as unknown as LibraryPlugin;
+	const view = new LibraryView({} as ConstructorParameters<typeof LibraryView>[0], plugin);
+	const button = view.contentEl.createEl("button") as unknown as TestElement;
+	button.attrs.set("aria-label", "Options for Keyboard guide");
+	const menu = (view as unknown as { bookMenu(book: Book, returnFocus: HTMLElement): { showAtPosition: () => unknown } })
+		.bookMenu(book, button as unknown as HTMLElement);
+	menu.showAtPosition();
+	const firstItem = focusState.activeElement as TestElement;
+	pressKey(firstItem, "Escape");
+
+	expect(focusState.activeElement).toBe(button);
 });
 
 it("opens a saved note again without submitting another vault write", async () => {

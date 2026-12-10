@@ -1701,6 +1701,10 @@ var LibraryView = class extends import_obsidian6.ItemView {
       add("Restore and check source...", "refresh-cw", () => this.restoreDialog(book));
       add("Remove permanently...", "trash-2", () => this.removeMissingDialog(book));
     } else add("Delete from library...", "trash-2", () => this.deleteDialog(book));
+    if (returnFocus) options.onHide(() => {
+      if (returnFocus.ownerDocument.activeElement?.closest(".modal")) return;
+      returnFocus.focus();
+    });
     return options;
   }
   restoreDialog(book) {
