@@ -41,7 +41,7 @@ You can also use an existing private HTTPS proxy on the host. Forward the root o
 
 ### Docker Compose
 
-Download and extract `folio-shelf-server-<version>.tar.gz` from [GitHub Releases](https://github.com/Klawns/folio-shelf/releases). For releases without this asset, use the project source. From the extracted directory or repository root, run:
+Download and extract `folio-shelf-server-<version>.tar.gz` from the `server-<version>` release under [GitHub Releases](https://github.com/Klawns/folio-shelf/releases). The regular version tag contains the Obsidian plugin files. For versions without a server release, use the project source. From the extracted directory or repository root, run:
 
 ```sh
 python3 server/scripts/instalar-biblioteca.py
