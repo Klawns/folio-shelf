@@ -4,16 +4,19 @@ import { Platform } from "obsidian";
 import type LibraryPlugin from "./main";
 import { LibraryView, renderLibrarySettings } from "./view";
 
-const { menuItems, showMenu, picker, showModal, closeModal } = vi.hoisted(() => ({
+const { menuItems, menuLifecycle, showMenu, picker, showModal, closeModal } = vi.hoisted(() => ({
 	showModal: vi.fn(),
 	closeModal: vi.fn(),
 	menuItems: new Map<string, { checked: boolean; select: () => void }>(),
+	menuLifecycle: { hide: undefined as (() => void) | undefined },
 	showMenu: vi.fn(),
 	picker: { choose: (_path: string) => {} },
 }));
 
 vi.mock("obsidian", () => {
 	class Element {
+		tagName = "DIV";
+		type = "";
 		text = "";
 		cls = "";
 		style = { setProperty: () => {} };
@@ -28,10 +31,13 @@ vi.mock("obsidian", () => {
 		prepend(child: Element): void {
 			this.children = [child, ...this.children.filter(element => element !== child)];
 		}
-		createEl(_tag: string, options?: { text?: string; cls?: string }): Element {
+		createEl(tag: string, options?: { text?: string; cls?: string; type?: string; attr?: Record<string, string> }): Element {
 			const child = new Element();
+			child.tagName = tag.toUpperCase();
 			child.text = options?.text ?? "";
 			child.cls = options?.cls ?? "";
+			child.type = options?.type ?? "";
+			for (const [name, value] of Object.entries(options?.attr ?? {})) child.setAttribute(name, value);
 			this.children.push(child);
 			return child;
 		}
@@ -39,9 +45,19 @@ vi.mock("obsidian", () => {
 			return this.createEl("div", typeof options === "string" ? { cls: options } : options);
 		}
 		getBoundingClientRect() { return { left: 10, bottom: 50, width: 200 }; }
-		addClass(): void {}
+		addClass(...classes: string[]): void { this.cls = [...new Set([...this.cls.split(/\s+/), ...classes])].filter(Boolean).join(" "); }
 		addEventListener(event: string, listener: () => void): void { this.listeners.set(event, listener); }
-		querySelector(): null { return null; }
+		querySelector(selector: string): Element | null {
+			if (selector.startsWith(".")) {
+				const className = selector.slice(1);
+				for (const child of this.children) {
+					if (child.cls.split(/\s+/).includes(className)) return child;
+					const match = child.querySelector(selector);
+					if (match) return match;
+				}
+			}
+			return null;
+		}
 		find(text: string): Element | undefined {
 			if (this.text === text) return this;
 			for (const child of this.children) {
@@ -55,7 +71,8 @@ vi.mock("obsidian", () => {
 		removeAttribute(name: string): void { this.attrs.delete(name); }
 		empty(): void { this.children = []; this.text = ""; }
 		setText(text: string): void { this.empty(); this.text = text; }
-		focus(): void {}
+		focused = false;
+		focus(): void { this.focused = true; }
 	}
 
 	return {
@@ -71,7 +88,7 @@ vi.mock("obsidian", () => {
 			async onOpen(): Promise<void> {}
 		},
 		Menu: class {
-			constructor() { menuItems.clear(); }
+			constructor() { menuItems.clear(); menuLifecycle.hide = undefined; }
 			addItem(build: (item: {
 				setTitle: (title: string) => typeof item;
 				setChecked: (checked: boolean) => typeof item;
@@ -89,7 +106,7 @@ vi.mock("obsidian", () => {
 				build(item);
 			}
 			addSeparator(): void {}
-			onHide(): void {}
+			onHide(hide: () => void): void { menuLifecycle.hide = hide; }
 			showAtPosition = showMenu;
 		},
 		SuggestModal: class {
@@ -211,6 +228,72 @@ it("renders the library when Obsidian opens the workspace view", async () => {
 	expect(JSON.stringify(content)).toContain("Page 1 of 2");
 });
 
+it("exposes accessible native controls for search, cards, and pagination", async () => {
+	const books = Array.from({ length: 12 }, (_, index) => ({ id: "book-" + index, title: "Book " + index,
+		author: "Author", category: "Fiction", availability: "available", pageCount: 100 }));
+	const plugin = {
+		storage: { personals: () => new Map(), progress: () => new Map(), deletedBookIds: () => new Set() },
+		books,
+		origin: "https://books.example.test", pdfPlusStatus: () => "enabled", libraryViewOpened: vi.fn(),
+		openBook: vi.fn(),
+		run: (action: () => Promise<unknown>) => action(),
+	} as unknown as LibraryPlugin;
+	const view = new LibraryView({} as ConstructorParameters<typeof LibraryView>[0], plugin);
+	await view.onOpen();
+	type Node = { tagName: string; type: string; text: string; attrs: Map<string, string>; children: Node[]; listeners: Map<string, () => void>; focused: boolean };
+	const root = view.contentEl as unknown as Node;
+	const all = (node: Node): Node[] => [node, ...node.children.flatMap(all)];
+	const controls = all(root);
+	const search = controls.find(node => node.tagName === "INPUT" && node.attrs.get("aria-label") === "Search by title or author")!;
+	const open = controls.find(node => node.tagName === "BUTTON" && node.attrs.get("aria-label") === "Open Book 0")!;
+	const options = controls.find(node => node.tagName === "BUTTON" && node.attrs.get("aria-label") === "Options for Book 0")!;
+	const navigation = controls.find(node => node.tagName === "NAV" && node.attrs.get("aria-label") === "Library pages")!;
+	const pageButtons = all(navigation).filter(node => node.tagName === "BUTTON");
+
+	expect(search.type).toBe("search");
+	expect(open.tagName).toBe("BUTTON");
+	expect(open.attrs.get("aria-label")).toBe("Open Book 0");
+	expect(options.tagName).toBe("BUTTON");
+	expect(options.attrs.get("aria-label")).toBe("Options for Book 0");
+	expect(pageButtons.map(button => button.text)).toEqual(["Previous", "Next"]);
+	expect(pageButtons.every(button => button.tagName === "BUTTON")).toBe(true);
+	open.listeners.get("click")!();
+	expect(plugin.openBook).toHaveBeenCalledWith(books[0], undefined, false);
+	options.listeners.get("click")!();
+	expect(menuItems.has("Open book")).toBe(true);
+	menuItems.get("Open book")!.select();
+	expect(plugin.openBook).toHaveBeenCalledTimes(2);
+});
+
+it("keeps search keyboard focus and moves focus to the first card after paging", async () => {
+	const books = Array.from({ length: 12 }, (_, index) => ({ id: "book-" + index, title: "Book " + index,
+		author: "Author", category: "Fiction", availability: "available", pageCount: 100 }));
+	const plugin = {
+		storage: { personals: () => new Map(), progress: () => new Map(), deletedBookIds: () => new Set() },
+		books, origin: "https://books.example.test", pdfPlusStatus: () => "enabled", libraryViewOpened: vi.fn(),
+		run: (action: () => Promise<unknown>) => action(),
+	} as unknown as LibraryPlugin;
+	const view = new LibraryView({} as ConstructorParameters<typeof LibraryView>[0], plugin);
+	await view.onOpen();
+	type Node = { text: string; value: string; cls: string; children: Node[]; listeners: Map<string, () => void>; focused: boolean; focus(): void; tagName: string; attrs: Map<string, string> };
+	const root = view.contentEl as unknown as Node;
+	const all = (node: Node): Node[] => [node, ...node.children.flatMap(all)];
+	const search = all(root).find(node => node.tagName === "INPUT")!;
+	search.focus();
+	search.value = "Book 1";
+	search.listeners.get("input")!();
+	expect(search.focused).toBe(true);
+	expect(all(root).filter(node => node.attrs.get("aria-label")?.startsWith("Open "))
+		.map(node => node.attrs.get("aria-label"))).toEqual(["Open Book 1", "Open Book 10", "Open Book 11"]);
+	search.value = "";
+	search.listeners.get("input")!();
+	const next = all(root).find(node => node.text === "Next")!;
+	next.listeners.get("click")!();
+	const firstCard = all(root).find(node => node.tagName === "BUTTON" && node.attrs.get("aria-label") === "Open Book 10")!;
+	expect(firstCard.focused).toBe(true);
+	expect(JSON.stringify(root)).toContain("Page 2 of 2");
+});
+
 it("keeps new note creation pending and lets the user retry after failure", async () => {
 	let rejectFirstAttempt!: (error: Error) => void;
 	let resolveRetry!: (note: { path: string }) => void;
@@ -278,10 +361,13 @@ it.each(["modal", "settings"] as const)("loads a desktop folder from the %s sour
 	renderLibrarySettings(view.contentEl, plugin, surface === "modal" ? close : undefined);
 
 	type Element = {
+		tagName: string;
 		value: string;
 		children: Element[];
 		listeners: Map<string, () => unknown>;
+		attrs: Map<string, string>;
 		find(text: string): Element | undefined;
+		getAttribute(name: string): string | undefined;
 	};
 	const content = view.contentEl as unknown as Element;
 	expect(content.find("Connect to your library over private HTTPS.")).toBeDefined();
@@ -293,15 +379,23 @@ it.each(["modal", "settings"] as const)("loads a desktop folder from the %s sour
 	address.listeners.get("input")!();
 	expect(content.find("Choose Local folder to use this shared folder directly, or enter your server’s private HTTPS address.")).toBeDefined();
 	const selector = content.find("Storage location")!.children.find(child => child.find("Remote server"))!;
+	expect(selector.tagName).toBe("BUTTON");
+	expect(selector.getAttribute("aria-haspopup")).toBe("menu");
+	expect(selector.getAttribute("aria-expanded")).toBe("false");
 	selector.listeners.get("click")!();
+	expect(selector.getAttribute("aria-expanded")).toBe("true");
 	expect(showMenu).toHaveBeenLastCalledWith({ x: 10, y: 54, width: 200, overlap: true, left: false }, undefined);
 	expect(menuItems.get("Remote server")?.checked).toBe(true);
 	expect(menuItems.get("Local folder")?.checked).toBe(false);
 	menuItems.get("Local folder")!.select();
+	menuLifecycle.hide!();
+	expect(selector.getAttribute("aria-expanded")).toBe("false");
 	expect(content.find("Read PDFs from a local or shared folder this computer can access.")).toBeDefined();
 	expect(selector.find("Local folder")).toBeDefined();
 	selector.listeners.get("click")!();
 	expect(menuItems.get("Local folder")?.checked).toBe(true);
+	menuLifecycle.hide!();
+	expect(selector.getAttribute("aria-expanded")).toBe("false");
 	expect(content.find("Server address")).toBeUndefined();
 	const [input] = content.find("PDF folder")!.children;
 	input.value = "D:\\Books";
@@ -314,6 +408,28 @@ it.each(["modal", "settings"] as const)("loads a desktop folder from the %s sour
 	} else {
 		expect(content.find("Connected \u00b7 1 book")).toBeDefined();
 	}
+});
+
+it("exposes accessible native controls in settings", () => {
+	const plugin = {
+		localFolder: "", origin: "https://books.example.test", books: [], storage: { root: "Library" },
+		studyRoot: "Study", studyTemplate: "", appearance: { layout: "grid", coverSize: 150, showProgress: true },
+		saveSettings: vi.fn().mockResolvedValue(undefined), redraw: vi.fn(),
+	} as unknown as LibraryPlugin;
+	const view = new LibraryView({} as ConstructorParameters<typeof LibraryView>[0], plugin);
+	renderLibrarySettings(view.contentEl, plugin);
+	type Node = { tagName: string; text: string; cls: string; attrs: Map<string, string>; children: Node[]; listeners: Map<string, () => void> };
+	const all = (node: Node): Node[] => [node, ...node.children.flatMap(all)];
+	const controls = all(view.contentEl as unknown as Node);
+	const notes = controls.find(node => node.tagName === "INPUT" && node.attrs.get("aria-label") === "Notes folder");
+	const dataFolder = controls.find(node => node.tagName === "INPUT" && node.attrs.get("aria-label") === "Library data folder");
+	const source = controls.find(node => node.tagName === "BUTTON" && node.attrs.get("aria-label") === "Storage location: Remote server");
+	const layout = controls.find(node => node.attrs.get("role") === "group" && node.attrs.get("aria-label") === "Default view");
+
+	expect(notes).toBeDefined();
+	expect(dataFolder).toBeDefined();
+	expect(source?.attrs.get("aria-haspopup")).toBe("menu");
+	expect(layout?.children.filter(node => node.tagName === "BUTTON")).toHaveLength(2);
 });
 
 it("offers only the remote source and explains shared folders on mobile", () => {
@@ -534,6 +650,7 @@ it("opens a saved note again without submitting another vault write", async () =
 	(view as unknown as { studyNoteDialog(book: object): void }).studyNoteDialog(book);
 	const modal = showModal.mock.lastCall![0];
 	const field = modal.find("Filename").children[0];
+	expect(field.focused).toBe(true);
 	const button = modal.find("Create note");
 	const click = button.listeners.get("click");
 	field.value = "Chapter 1";
