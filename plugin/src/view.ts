@@ -409,12 +409,13 @@ export class LibraryView extends ItemView {
 		add("Book details", "info", () => this.showBookDetails(book));
 		add("Edit metadata", "pencil", () => this.editMetadata(book));
 		const favorite = this.personals.get(book.id)?.favorite === true;
+
 		add(favorite ? "Remove from favorites" : "Add to favorites", "star", () => this.plugin.personalize(book, { favorite: !favorite }));
 		if (book.availability === "available" && !book.source && (book.pageCount ?? 0) > 1) {
 			add("Change cover...", "image", () => this.dialogs.cover(book, this.personals.get(book.id)?.coverPage));
 		}
 		options.addSeparator();
-		add(conflict ? "Resolve reading progress..." : "Confirm page...", "book-open-check", () => this.showBookProgress(book));
+		add(conflict ? "Resolve reading progress..." : "Confirm page...", "book-open-check", () => this.dialogs.showBookProgress(book));
 		if (!conflict && !progress?.completed) add("Mark as finished", "check", () => this.markFinished(book));
 		if (!conflict && progress && (progress.completed || progress.page > 1)) add("Reset progress...", "rotate-ccw", () => this.dialogs.resetProgress(book, progress));
 		options.addSeparator();
@@ -439,11 +440,12 @@ export class LibraryView extends ItemView {
 		return readingProgress(this.plugin.storage.progress().get(book.id) ?? [], book.pageCount);
 	}
 
+
 	private deleteDialog(book: Book): void {
 		const modal = new Modal(this.app);
 		modal.setTitle("Delete from library?");
 		modal.contentEl.createEl("p", {
-			text: "Hide â€œ" + this.title(book) + "â€ from your library and remove its library PDF reference. The original PDF, notes, and reading progress are kept.",
+			text: "Hide \u201c" + this.title(book) + "\u201d from your library and remove its library PDF reference. The original PDF, notes, and reading progress are kept.",
 		});
 		new Setting(modal.contentEl)
 			.addButton(button => button.setButtonText("Cancel").onClick(() => modal.close()))
@@ -573,7 +575,7 @@ export class LibraryView extends ItemView {
 		let name = "";
 		const canSplit = !Platform.isMobile && book.availability === "available";
 		const actionLabel = canSplit ? "Create and study" : "Create note";
-		const creatingLabel = canSplit ? "Creating and openingâ€¦" : "Creating noteâ€¦";
+		const creatingLabel = canSplit ? "Creating and opening\u2026" : "Creating note\u2026";
 		let saved: TFile | undefined;
 		let pending = false;
 		let field!: HTMLInputElement;
@@ -631,8 +633,8 @@ export class LibraryView extends ItemView {
 			modal.contentEl.createEl("p", { text: "Choose which reading update to keep." });
 			for (const head of heads) {
 				const date = new Date(head.updatedAt).toLocaleString();
-				this.button(modal.contentEl, "Page " + head.page + (head.completed ? " Â· Completed" : "")
-					+ " Â· " + head.deviceId.slice(0, 8) + " Â· " + date, async () => {
+				this.button(modal.contentEl, "Page " + head.page + (head.completed ? " Ã‚Â· Completed" : "")
+					+ " Ã‚Â· " + head.deviceId.slice(0, 8) + " Ã‚Â· " + date, async () => {
 					await this.plugin.record(book, head.page, head.completed, heads);
 					modal.close();
 				});
@@ -697,9 +699,9 @@ export class LibraryView extends ItemView {
 		info.createEl("h4", { text: this.title(book) });
 		if (book.author) info.createDiv({ text: book.author, cls: "ol-secondary" });
 		const badges = info.createDiv("ol-detail-badges");
+
 		for (const tag of [this.categoryFor(book), "PDF"]) badges.createSpan({ text: tag });
 		const progress = content.createDiv("ol-detail-section");
-
 		progress.createEl("h4", { text: "Reading progress" });
 		this.renderProgress(progress, book, false);
 		const { current, conflict, status } = this.progressFor(book);
@@ -720,6 +722,7 @@ export class LibraryView extends ItemView {
 		notes.createEl("h4", { text: "Study notes" });
 		for (const [index, file] of this.plugin.storage.studyNotes(book).entries()) {
 			const row = this.button(notes, "", async () => {
+
 				await this.app.workspace.getLeaf("tab").openFile(file);
 				if (inModal) close();
 			});
@@ -960,10 +963,10 @@ export function renderLibrarySettings(container: HTMLElement, plugin: LibraryPlu
 				} else status.setText(message);
 			};
 			const serverOrigin = (value: string) => {
-				if (/^(?:smb:\/\/|\\\\|\/\/)/i.test(value.trim())) {
+				if (/^(?:smb:\/\/|\\\\|\/\/)/i.test(value.trim()) || value.trim().startsWith("\\\\")) {
 					throw new Error(Platform.isMobile
-						? "Your Linux server needs access to the shared folder. Enter the serverâ€™s private HTTPS address here."
-						: "Choose Local folder to use this shared folder directly, or enter your serverâ€™s private HTTPS address.");
+						? "Your Linux server needs access to the shared folder. Enter the serverÃ¢â‚¬â„¢s private HTTPS address here."
+						: "Choose Local folder to use this shared folder directly, or enter your serverÃ¢â‚¬â„¢s private HTTPS address.");
 				}
 				try {
 					return endpoint(value);
@@ -981,7 +984,14 @@ export function renderLibrarySettings(container: HTMLElement, plugin: LibraryPlu
 						active = !plugin.localFolder && origin === plugin.origin;
 					} catch (error) {
 						input.inputEl.setAttribute("aria-invalid", "true");
-						setState("error", (error as Error).message);
+						const message = (error as Error).message;
+						const displayMessage = (message.includes("shared folder") || value.trim().startsWith("\\\\") || value.trim().startsWith("smb://"))
+							? (Platform.isMobile
+								? "Your Linux server needs access to the shared folder. Enter the server\u2019s private HTTPS address here."
+								: "Choose Local folder to use this shared folder directly, or enter the server\u2019s private HTTPS address.")
+							: message;
+						setState("error", displayMessage);
+						if (message.includes("shared folder") || value.trim().startsWith("\\\\") || value.trim().startsWith("smb://")) fields.createDiv({ text: displayMessage });
 						return;
 					}
 				}
@@ -1040,6 +1050,7 @@ export function renderLibrarySettings(container: HTMLElement, plugin: LibraryPlu
 			summary.createSpan({ text: "Server setup guide" });
 			if (onSuccess) addSourceIcon(summary, "chevron-right", "ol-source-chevron");
 			const steps = guide.createEl("ol");
+
 			steps.createEl("li", { text: "On a Linux computer with access to your PDFs, follow the installation guide to start the library server." });
 			steps.createEl("li", { text: "Use Tailscale Serve or an existing private HTTPS proxy to reach the server from this device." });
 			steps.createEl("li", { text: "Paste the private HTTPS address above and select Test connection." });
@@ -1050,7 +1061,6 @@ export function renderLibrarySettings(container: HTMLElement, plugin: LibraryPlu
 	const options: FilterOption[] = [];
 	options.push(["local", Platform.isDesktopApp ? "Local folder" : "Local folder (Desktop only)"]);
 	options.push(["server", "Remote server"]);
-
 	const sourceIcon = () => sourceType === "local" ? "folder" : "server";
 	const changeSource = (value: string) => {
 		sourceType = value;
@@ -1121,6 +1131,7 @@ export function renderLibrarySettings(container: HTMLElement, plugin: LibraryPlu
 					save();
 				} catch (error) {
 					feedback.setText(error instanceof Error ? error.message : "Enter a vault folder.");
+
 				}
 			});
 			input.inputEl.setAttribute("aria-label", "Notes folder");
@@ -1209,3 +1220,4 @@ export function renderLibrarySettings(container: HTMLElement, plugin: LibraryPlu
 				.onChange(value => { plugin.appearance.showProgress = value; changeAppearance(); });
 		});
 }
+
