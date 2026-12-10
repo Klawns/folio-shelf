@@ -221,4 +221,3 @@ func renderCover(file *os.File, tool, path string, page int) error {
 	}
 	return cacheCover(path, output)
 }
-
