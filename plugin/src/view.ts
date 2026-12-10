@@ -24,7 +24,7 @@ export class BookDetailsView extends ItemView {
 }
 
 const PAGE_SIZE = 10;
-const MINUTE_MS = 60 * 1000;
+const MINUTE_MS = MINUTE_MS;
 const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;
 const FILTER_DEBOUNCE_MS = 300;
@@ -252,9 +252,9 @@ export class LibraryView extends ItemView {
 		if (!this.plugin.connected) return "Removal paused while the library source is unavailable";
 		const started = book.missingSince ? Date.parse(book.missingSince) : Date.now();
 		const remaining = Math.max(0, MISSING_RETENTION_MS - Math.max(0, Date.now() - started));
-		if (remaining < HOUR_MS) return "Removal in " + Math.max(1, Math.ceil(remaining / MINUTE_MS)) + " min";
-		if (remaining < DAY_MS) return "Removal in " + Math.ceil(remaining / HOUR_MS) + " hr";
-		return "Removal in " + Math.ceil(remaining / DAY_MS) + " days";
+		if (remaining < HOUR_MS) return "Removal in " + Math.max(1, Math.ceil(remaining / (MINUTE_MS))) + " min";
+		if (remaining < DAY_MS) return "Removal in " + Math.ceil(remaining / (HOUR_MS)) + " hr";
+		return "Removal in " + Math.ceil(remaining / (DAY_MS)) + " days";
 	}
 
 	private title(book: Book): string { return this.personals.get(book.id)?.customTitle || book.title; }
@@ -351,6 +351,7 @@ export class LibraryView extends ItemView {
 			row.createEl("progress", { attr: { value: percent, max: MAX_PROGRESS_PERCENT, "aria-label": "Reading progress" } });
 		}
 	}
+
 
 	private card(grid: HTMLElement, book: Book): void {
 		const title = this.title(book);
@@ -702,6 +703,7 @@ export class LibraryView extends ItemView {
 				} else {
 					await this.continue(book);
 					if (inModal) close();
+
 				}
 			});
 		reading.addClass("mod-cta", "ol-detail-read");
@@ -1052,6 +1054,7 @@ export function renderLibrarySettings(container: HTMLElement, plugin: LibraryPlu
 		const icon = onSuccess ? addSourceIcon(button, sourceIcon(), "ol-source-field-icon") : undefined;
 		const label = button.createSpan();
 		addSourceIcon(button, "chevron-down", "ol-source-chevron");
+
 		const updateButton = () => {
 			const text = options.find(([value]) => value === sourceType)?.[1] ?? "Choose a source";
 			label.setText(text);
@@ -1196,5 +1199,4 @@ export function renderLibrarySettings(container: HTMLElement, plugin: LibraryPlu
 				.onChange(value => { plugin.appearance.showProgress = value; changeAppearance(); });
 		});
 }
-
 
