@@ -18,7 +18,7 @@ Browse your PDF collection in Obsidian, resume reading from your last saved page
 
 Requires Obsidian **1.13.0** or later. Install and enable [PDF++](https://github.com/RyotaUshio/obsidian-pdf-plus) under **Settings â†’ Community plugins**, then turn on external PDF support.
 
-Folio Shelf is not yet listed in the official Community Plugins directory. To install it with [BRAT](https://github.com/TfTHacker/obsidian42-brat), enable BRAT from **Community plugins**, choose **Add beta plugin** in BRAT, and enter `https://github.com/Klawns/folio-shelf`. Enable **Folio Shelf** under **Community plugins** if needed.
+Folio Shelf is available in the official Community Plugins directory. Open **Settings → Community plugins**, search for **Folio Shelf**, and select **Install**. If it does not appear in your directory yet, you can use [BRAT](https://github.com/TfTHacker/obsidian42-brat) as an alternative: enable BRAT, choose **Add beta plugin**, and enter `https://github.com/Klawns/folio-shelf`.
 
 ### Manual installation
 
