@@ -115,7 +115,7 @@ func (s *service) routes(corsOrigins string) http.Handler {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
-		health := map[string]any{"version": "0.2.1", "catalogReady": s.ready.Load()}
+		health := map[string]any{"version": applicationVersion, "catalogReady": s.ready.Load()}
 		if current := s.catalog.Load(); current != nil {
 			health["catalogVersion"] = current.Version
 		}

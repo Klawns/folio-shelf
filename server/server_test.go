@@ -119,13 +119,14 @@ func TestHealthReportsCatalogVersion(t *testing.T) {
 	s.routes("").ServeHTTP(response, httptest.NewRequest("GET", "/health", nil))
 
 	var health struct {
+		Version        string `json:"version"`
 		CatalogReady   bool   `json:"catalogReady"`
 		CatalogVersion string `json:"catalogVersion"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &health); err != nil {
 		t.Fatal(err)
 	}
-	if response.Code != http.StatusOK || !health.CatalogReady || health.CatalogVersion != catalog.Version {
+	if response.Code != http.StatusOK || health.Version != applicationVersion || !health.CatalogReady || health.CatalogVersion != catalog.Version {
 		t.Fatalf("unexpected health response: %d %s", response.Code, response.Body)
 	}
 }
