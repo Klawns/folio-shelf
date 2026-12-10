@@ -12,11 +12,11 @@ import { CatalogSyncService, LocalCatalogState } from "./catalog-sync";
 import { LibraryUpdateController } from "./update-controller";
 
 const LOCAL_FOLDER_KEY = "obsidian-library-local-folder";
-const LOCAL_SCAN_INTERVAL_MS = 30_000;
 const VIEWER_PAGE_SAVE_INTERVAL_MS = 1_000;
 const REMOTE_REFRESH_INTERVAL_MS = 60_000;
 const RELOAD_DEBOUNCE_MS = 150;
 const REFERENCE_YIELD_INTERVAL = 20;
+const LOCAL_SCAN_INTERVAL_MS = 30_000;
 
 interface LocalCatalogSnapshot {
 	books: Book[];
