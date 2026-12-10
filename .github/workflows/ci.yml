@@ -84,7 +84,9 @@ jobs:
       - name: Read application version
         id: app-version
         shell: bash
-        run: echo "version=$(node -p \"require('./manifest.json').version\")" >> "$GITHUB_OUTPUT"
+        run: |
+          version=$(node -e "console.log(JSON.parse(require('fs').readFileSync('manifest.json', 'utf8')).version)")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Build and push multi-platform image
         uses: docker/build-push-action@v6
         with:
