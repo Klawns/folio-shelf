@@ -15,5 +15,5 @@ RUN apk add --no-cache poppler-utils font-dejavu
 COPY --from=build /out/obsidian-library /obsidian-library
 USER 10001:10001
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
-  CMD wget --quiet --tries=1 --spider http://127.0.0.1:8091/health || exit 1
+  CMD body=$(wget -qO- -T 4 http://127.0.0.1:8091/health) && printf '%s' "$body" | grep -Eq '"catalogReady"[[:space:]]*:[[:space:]]*true'
 ENTRYPOINT ["/obsidian-library"]

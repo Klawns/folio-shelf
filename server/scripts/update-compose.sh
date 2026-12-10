@@ -17,8 +17,12 @@ if [ -n "$old_container" ]; then
     old_image=$(docker inspect --format '{{.Image}}' "$old_container")
 fi
 
-if docker compose pull "$service" && \
-    docker compose up -d --wait --wait-timeout 300 "$service"; then
+if ! docker compose pull "$service"; then
+    echo "Could not pull the update. The running container was left in place." >&2
+    exit 1
+fi
+
+if docker compose up -d --wait --wait-timeout 300 "$service"; then
     echo "Folio Shelf server is updated and healthy."
     exit 0
 fi

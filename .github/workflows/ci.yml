@@ -64,7 +64,7 @@ jobs:
           cache: false
       - run: go test ./...
         working-directory: server
-      - name: Test Compose installation and image update
+      - name: Test Compose installation, image update, and rollback
         env:
           LIBRARY_PUBLIC_URL: https://library.example.test
           LIBRARY_GENERATE_COVERS: 'false'
@@ -74,7 +74,16 @@ jobs:
           export LIBRARY_UID="$(id -u)" LIBRARY_GID="$(id -g)"
           mkdir -p "$LIBRARY_BOOKS_DIR" "$LIBRARY_STATE_DIR"
           touch "$LIBRARY_BOOKS_DIR/.obsidian-library"
-          trap 'docker compose down' EXIT
+          printf '%%PDF-1.7 test fixture\n' > "$LIBRARY_BOOKS_DIR/book.pdf"
+          export COMPOSE_FILE="docker-compose.yml:$RUNNER_TEMP/folio-compose-ci.yml"
+          cat > "$RUNNER_TEMP/folio-compose-ci.yml" <<'YAML'
+          services:
+            obsidian-library:
+              healthcheck:
+                interval: 2s
+                start_period: 0s
+          YAML
+          trap 'docker compose down; docker rm -f folio-ci-registry 2>/dev/null || true' EXIT
 
           docker compose up -d --wait --wait-timeout 90
           curl --fail --silent http://127.0.0.1:8091/health |
@@ -85,6 +94,31 @@ jobs:
           docker compose up -d --pull never --wait --wait-timeout 90
           curl --fail --silent http://127.0.0.1:8091/health |
             jq -e '.catalogReady and .version == "0.0.0-ci"'
+          book_id=$(curl --fail --silent http://127.0.0.1:8091/api/v1/books | jq -er '.books[0].id')
+          previous_image=$(docker inspect --format '{{.Image}}' "$(docker compose ps -q obsidian-library)")
+
+          docker run -d --name folio-ci-registry -p 127.0.0.1:5000:5000 registry:2
+          curl --fail --silent --retry 5 --retry-connrefused http://127.0.0.1:5000/v2/
+          export LIBRARY_IMAGE=localhost:5000/folio-not-ready:ci
+          docker build --tag "$LIBRARY_IMAGE" - <<'DOCKERFILE'
+          FROM alpine:3.23
+          RUN mkdir /www && printf '{"catalogReady":false}\n' > /www/health
+          ENTRYPOINT ["httpd", "-f", "-p", "127.0.0.1:8091", "-h", "/www"]
+          DOCKERFILE
+          docker push "$LIBRARY_IMAGE"
+          export LIBRARY_COMPOSE_DIR="$PWD"
+          if update_output=$(sudo --preserve-env=COMPOSE_FILE,LIBRARY_COMPOSE_DIR,LIBRARY_IMAGE,LIBRARY_PUBLIC_URL,LIBRARY_GENERATE_COVERS,LIBRARY_BOOKS_DIR,LIBRARY_STATE_DIR,LIBRARY_UID,LIBRARY_GID \
+            sh server/scripts/update-compose.sh 2>&1); then
+            echo "Expected the updater to reject a catalog that is not ready." >&2
+            exit 1
+          fi
+          printf '%s\n' "$update_output"
+          grep -Fx 'Previous Folio Shelf image restored.' <<< "$update_output"
+          test "$(docker inspect --format '{{.Image}}' "$(docker compose ps -q obsidian-library)")" = "$previous_image"
+          curl --fail --silent http://127.0.0.1:8091/health |
+            jq -e '.catalogReady and .version == "0.0.0-ci"'
+          curl --fail --silent http://127.0.0.1:8091/api/v1/books |
+            jq -e --arg id "$book_id" '.books[0].id == $id'
 
   publish-server-image:
     name: Publish server image
