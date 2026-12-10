@@ -7,6 +7,8 @@ import type { Personal } from "./storage";
 import { renderLibrarySourceSettings } from "./settings";
 import { MISSING_RETENTION_MS } from "./missing";
 import { LibraryDialogs } from "./dialogs";
+import { showChoiceMenu, settingsGroup, addSourceIcon } from "./ui-helpers";
+import type { FilterOption } from "./ui-helpers";
 
 export const VIEW = "folio-shelf";
 export const DETAILS_VIEW = "folio-shelf-details";
@@ -19,22 +21,6 @@ export class BookDetailsView extends ItemView {
 		this.contentEl.addClass("ol-book-details");
 		this.contentEl.createEl("p", { text: "Open a book's details from the Library.", cls: "ol-secondary" });
 	}
-}
-
-type FilterOption = readonly [value: string, label: string];
-
-function showChoiceMenu(button: HTMLButtonElement, options: FilterOption[], value: string, select: (value: string) => void, left = false): void {
-	const menu = new Menu();
-	for (const [key, label] of options) {
-		menu.addItem(item => item.setTitle(label).setChecked(key === value).onClick(() => select(key)));
-	}
-	const rect = button.getBoundingClientRect();
-	button.setAttribute("aria-expanded", "true");
-	menu.onHide(() => {
-		button.setAttribute("aria-expanded", "false");
-		button.focus();
-	});
-	menu.showAtPosition({ x: rect.left, y: rect.bottom + 4, width: rect.width, overlap: true, left }, button.ownerDocument);
 }
 
 const PAGE_SIZE = 10;
@@ -348,7 +334,6 @@ export class LibraryView extends ItemView {
 		this.button(navigation, "Next", () => move(1)).disabled = this.page === pageCount;
 	}
 
-
 	private renderProgress(parent: HTMLElement, book: Book, showPage = true): void {
 		const { current: progress, conflict, percent, status: readingStatus } = this.progressFor(book);
 		const status = book.availability === "missing" ? "Unavailable"
@@ -362,6 +347,7 @@ export class LibraryView extends ItemView {
 			row.createEl("progress", { attr: { value: percent, max: 100, "aria-label": "Reading progress" } });
 		}
 	}
+
 
 	private card(grid: HTMLElement, book: Book): void {
 		const title = this.title(book);
@@ -699,7 +685,6 @@ export class LibraryView extends ItemView {
 		info.createEl("h4", { text: this.title(book) });
 		if (book.author) info.createDiv({ text: book.author, cls: "ol-secondary" });
 		const badges = info.createDiv("ol-detail-badges");
-
 		for (const tag of [this.categoryFor(book), "PDF"]) badges.createSpan({ text: tag });
 		const progress = content.createDiv("ol-detail-section");
 		progress.createEl("h4", { text: "Reading progress" });
@@ -714,6 +699,7 @@ export class LibraryView extends ItemView {
 				} else {
 					await this.continue(book);
 					if (inModal) close();
+
 				}
 			});
 		reading.addClass("mod-cta", "ol-detail-read");
@@ -890,22 +876,6 @@ function renderDataStorage(settings: HTMLElement, plugin: LibraryPlugin): void {
 	update();
 }
 
-function settingsGroup(parent: HTMLElement, title?: string, icon?: string): HTMLElement {
-	const section = parent.createEl("section", { cls: "ol-settings-section" });
-	if (title && icon) {
-		const heading = section.createEl("h3");
-		setIcon(heading.createSpan({ attr: { "aria-hidden": "true" } }), icon);
-		heading.createSpan({ text: title });
-	}
-	return section.createDiv("ol-settings-group");
-}
-
-function addSourceIcon(parent: HTMLElement, icon: string, cls: string): HTMLElement {
-	const el = parent.createSpan({ cls, attr: { "aria-hidden": "true" } });
-	setIcon(el, icon);
-	return el;
-}
-
 export function renderLibrarySettings(container: HTMLElement, plugin: LibraryPlugin, onSuccess?: () => void): void {
 	const settings = container.createDiv(onSuccess ? "ol-settings ol-settings-quick" : "ol-settings ol-settings-page");
 	if (onSuccess) settings.createDiv({
@@ -1050,7 +1020,6 @@ export function renderLibrarySettings(container: HTMLElement, plugin: LibraryPlu
 			const guide = fields.createEl("details", { cls: "ol-server-guide" });
 			const summary = guide.createEl("summary");
 			for (const icon of onSuccess ? ["book-open"] : ["chevron-right", "chevron-down"]) {
-
 				setIcon(summary.createSpan({ cls: "ol-guide-" + icon, attr: { "aria-hidden": "true" } }), icon);
 			}
 			summary.createSpan({ text: "Server setup guide" });
@@ -1081,6 +1050,7 @@ export function renderLibrarySettings(container: HTMLElement, plugin: LibraryPlu
 		const icon = onSuccess ? addSourceIcon(button, sourceIcon(), "ol-source-field-icon") : undefined;
 		const label = button.createSpan();
 		addSourceIcon(button, "chevron-down", "ol-source-chevron");
+
 		const updateButton = () => {
 			const text = options.find(([value]) => value === sourceType)?.[1] ?? "Choose a source";
 			label.setText(text);

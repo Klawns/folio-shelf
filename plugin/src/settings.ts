@@ -1,37 +1,11 @@
-import { Menu, Platform, Setting, setIcon } from "obsidian";
+import { Platform, Setting, setIcon } from "obsidian";
 import type LibraryPlugin from "./main";
 import { endpoint } from "./model";
 import { CatalogPendingError } from "./remote";
+import { addSourceIcon, settingsGroup, showChoiceMenu } from "./ui-helpers";
+import type { FilterOption } from "./ui-helpers";
+export type { FilterOption } from "./ui-helpers";
 
-export type FilterOption = readonly [value: string, label: string];
-
-function showChoiceMenu(button: HTMLButtonElement, options: FilterOption[], value: string,
-	select: (value: string) => void, left = false): void {
-	const menu = new Menu();
-	for (const [key, label] of options) {
-		menu.addItem(item => item.setTitle(label).setChecked(key === value).onClick(() => select(key)));
-	}
-	const rect = button.getBoundingClientRect();
-	button.setAttribute("aria-expanded", "true");
-	menu.onHide(() => button.setAttribute("aria-expanded", "false"));
-	menu.showAtPosition({ x: rect.left, y: rect.bottom + 4, width: rect.width, overlap: true, left }, button.ownerDocument);
-}
-
-function addSourceIcon(parent: HTMLElement, icon: string, cls: string): HTMLElement {
-	const el = parent.createSpan({ cls, attr: { "aria-hidden": "true" } });
-	setIcon(el, icon);
-	return el;
-}
-
-function settingsGroup(parent: HTMLElement, title?: string, icon?: string): HTMLElement {
-	const section = parent.createEl("section", { cls: "ol-settings-section" });
-	if (title && icon) {
-		const heading = section.createEl("h3");
-		setIcon(heading.createSpan({ attr: { "aria-hidden": "true" } }), icon);
-		heading.createSpan({ text: title });
-	}
-	return section.createDiv("ol-settings-group");
-}
 
 export function renderLibrarySourceSettings(container: HTMLElement, plugin: LibraryPlugin, onSuccess?: () => void): void {
 	const source = settingsGroup(container, onSuccess ? undefined : "Library source", "server");
@@ -105,7 +79,7 @@ export function renderLibrarySourceSettings(container: HTMLElement, plugin: Libr
 				if (plugin.error) return setState(plugin.connected ? "warning" : "error", plugin.error);
 				if (plugin.connected) {
 					const books = plugin.books.length + (plugin.books.length === 1 ? " book" : " books");
-					return onSuccess ? setState("connected", "Connected", books + " available", "circle-check") : setState("connected", "Connected Â· " + books);
+					return onSuccess ? setState("connected", "Connected", books + " available", "circle-check") : setState("connected", "Connected Ã‚Â· " + books);
 				}
 				setState("error", "Unavailable");
 			};
