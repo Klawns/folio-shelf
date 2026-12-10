@@ -1,5 +1,7 @@
 export const ROOT = "Library";
 export const LEGACY_ROOT = "Biblioteca";
+export const MAX_REFERENCE_BYTES = 300;
+export const MAX_PROGRESS_PERCENT = 100;
 
 export const idPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
@@ -53,7 +55,7 @@ function validateBook(value: unknown, origin: string): value is Book {
 		&& typeof entry.etag === "string" && typeof entry.lastModified === "string"
 		&& entry.format === "pdf" && (entry.availability === "available" || entry.availability === "missing")
 		&& entry.readUrl === origin + "/api/v1/books/" + entry.id + "/file"
-		&& new TextEncoder().encode(entry.readUrl).length <= 300;
+		&& new TextEncoder().encode(entry.readUrl).length <= MAX_REFERENCE_BYTES;
 }
 
 export function validBooks(value: unknown, origin: string): value is Book[] {
@@ -91,8 +93,8 @@ export function readingProgress(entries: Progress[], pageCount?: number) {
 	const current = conflict ? undefined : heads[0];
 	const status = current?.completed ? "done" : conflict || (current?.page ?? 1) > 1 ? "reading" : "new";
 	const lastRead = heads.reduce((latest, head) => head.updatedAt > latest ? head.updatedAt : latest, "");
-	const percent = current?.completed ? 100
-		: current && pageCount ? Math.min(100, Math.round(current.page / pageCount * 100)) : undefined;
+	const percent = current?.completed ? MAX_PROGRESS_PERCENT
+		: current && pageCount ? Math.min(MAX_PROGRESS_PERCENT, Math.round(current.page / pageCount * MAX_PROGRESS_PERCENT)) : undefined;
 	return { heads, conflict, current, status, lastRead, percent };
 }
 
@@ -131,3 +133,4 @@ export function bookFileName(title: string): string {
 	const name = cleanTitle.replace(/[<>:"/\\|?*#[\]]/g, " ").trim().slice(0, 90).replace(/^[. ]+|[. ]+$/g, "");
 	return !name || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name) ? "Book " + slug(title) : name;
 }
+

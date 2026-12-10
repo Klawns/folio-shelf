@@ -8,11 +8,15 @@ import { LibraryStorage, Personal } from "./storage";
 import { BookDetailsView, DETAILS_VIEW, LibraryView, VIEW, renderLibrarySettings } from "./view";
 import { PDFPlusAdapter } from "./pdf-plus";
 import { PageSample, capturePage } from "./progress-capture";
-import { CatalogSyncService, LocalCatalogState } from "./catalog-sync";
-import { LibraryUpdateController } from "./update-controller";
+import { pausedDuration, reconcileMissingBooks } from "./missing";
 
 const LOCAL_FOLDER_KEY = "obsidian-library-local-folder";
 const LOCAL_SCAN_INTERVAL_MS = 30_000;
+const VIEWER_PAGE_SAVE_INTERVAL_MS = 1_000;
+const REMOTE_REFRESH_INTERVAL_MS = 60_000;
+const LOCAL_REFRESH_INTERVAL_MS = 30_000;
+const RELOAD_DEBOUNCE_MS = 150;
+const REFERENCE_YIELD_INTERVAL = 20;
 
 interface LocalCatalogSnapshot {
 	books: Book[];
@@ -54,8 +58,6 @@ export default class LibraryPlugin extends Plugin {
 	private pageSample?: PageSample;
 	private savingViewerPage = false;
 	private readonly pdfPlus = new PDFPlusAdapter();
-	private syncService?: CatalogSyncService;
-	private updateController?: LibraryUpdateController;
 
 	async onload(): Promise<void> {
 		const settings = await this.loadData();
@@ -119,15 +121,16 @@ export default class LibraryPlugin extends Plugin {
 		this.app.workspace.onLayoutReady(() => {
 			if (this.stopped) return;
 			this.layoutReady = true;
-			this.updateController = new LibraryUpdateController(this.app, {
-				statePath: this.storage.statePath,
-				isBlocked: () => this.dataMigration !== undefined || this.migrating || this.stopped,
-				isDeletionMarker: path => this.storage.isDeletionMarker(path),
-				onStatePathChanged: path => {
-					this.snapshotDirty ||= path === this.storage.snapshotPath;
-					this.referencesDirty ||= path.startsWith(this.storage.personalPath) || this.storage.isDeletionMarker(path);
-				},
-				onDebouncedUpdate: () => {
+			this.registerInterval(window.setInterval(() => void this.run(() => this.saveViewerPage()), VIEWER_PAGE_SAVE_INTERVAL_MS));
+			this.registerInterval(window.setInterval(() => this.refreshOpenLibrary(true), LOCAL_REFRESH_INTERVAL_MS));
+			this.registerInterval(window.setInterval(() => this.refreshOpenLibrary(false), REMOTE_REFRESH_INTERVAL_MS));
+			const update = (path: string) => {
+				if (this.dataMigration || this.migrating || !path.startsWith(this.storage.statePath + "/")) return;
+				this.snapshotDirty ||= path === this.storage.snapshotPath;
+				this.referencesDirty ||= path.startsWith(this.storage.personalPath) || this.storage.isDeletionMarker(path);
+				window.clearTimeout(this.reloadTimer);
+				this.reloadTimer = window.setTimeout(() => {
+					if (this.migrating || this.dataMigration) return;
 					const referencesDirty = this.referencesDirty;
 					this.referencesDirty = false;
 					void this.run(async () => {
@@ -139,27 +142,36 @@ export default class LibraryPlugin extends Plugin {
 							this.redraw();
 						}
 					});
-				},
-				onMetadataResolve: path => {
-					if (!path.startsWith(this.storage.statePath + "/")) this.redrawDetails();
-				},
-				onMarkdownDeleted: () => this.redrawDetails(),
-				refreshOpenLibrary: local => this.refreshOpenLibrary(local),
-				saveViewerPage: () => this.run(() => this.saveViewerPage()),
-				initialRefresh: () => this.run(async () => {
-					this.snapshotDirty = true;
-					await this.flushSnapshot();
-					this.redraw();
-					await this.refresh();
-				}),
-			}, id => this.registerInterval(id), event => this.registerEvent(event));
-			this.updateController.start();
+				}, RELOAD_DEBOUNCE_MS);
+			};
+			this.registerEvent(this.app.metadataCache.on("changed", file => update(file.path)));
+			this.registerEvent(this.app.metadataCache.on("resolve", file => {
+				if (!file.path.startsWith(this.storage.statePath + "/")) this.redrawDetails();
+			}));
+			this.registerEvent(this.app.vault.on("create", file => {
+				if (this.storage.isDeletionMarker(file.path)) update(file.path);
+			}));
+			this.registerEvent(this.app.vault.on("delete", file => {
+				update(file.path);
+				if (file.path.endsWith(".md")) this.redrawDetails();
+			}));
+			this.registerEvent(this.app.vault.on("rename", (file, previous) => {
+				update(previous);
+				update(file.path);
+				if (file.path.endsWith(".md")) this.redrawDetails();
+			}));
+			void this.run(async () => {
+				this.snapshotDirty = true;
+				await this.flushSnapshot();
+				this.redraw();
+				await this.refresh();
+			});
 		});
 	}
 
 	onunload(): void {
 		this.stopped = true;
-		this.updateController?.dispose();
+		window.clearTimeout(this.reloadTimer);
 	}
 
 	async run(action: () => Promise<unknown>): Promise<void> {
@@ -252,7 +264,7 @@ export default class LibraryPlugin extends Plugin {
 						const linked = this.storage.folderReference(personals.get(book.id));
 						if (linked && source === this.books) await this.storage.ensureReference(book, linked);
 					} catch { failed = true; }
-					if (index % 20 === 0) await new Promise(resolve => window.setTimeout(resolve, 0));
+					if (index % REFERENCE_YIELD_INTERVAL === 0) await new Promise(resolve => window.setTimeout(resolve, 0));
 				}
 			} while (!this.stopped && !this.migrating && !this.dataMigration
 				&& (this.regenerateAgain || source !== this.books));
@@ -292,44 +304,25 @@ export default class LibraryPlugin extends Plugin {
 		this.app.saveLocalStorage(this.localCatalogKey(folder), { ...previous, pausedAt: Date.now() });
 	}
 
-	private saveLocalCatalogSnapshot(folder: string, state: LocalCatalogState): void {
-		this.app.saveLocalStorage(this.localCatalogKey(folder), state);
-	}
-
-	private localIdentities(folder: string): unknown {
-		return this.app.loadLocalStorage(this.localIdentitiesKey(folder));
-	}
-
-	private saveLocalIdentities(folder: string, identities: unknown): void {
-		this.app.saveLocalStorage(this.localIdentitiesKey(folder), identities);
-	}
-
-	private catalogSync(): CatalogSyncService {
-		return this.syncService ??= new CatalogSyncService({
-			storage: this.storage,
-			scanInterval: LOCAL_SCAN_INTERVAL_MS,
-			getLocalFolder: () => this.localFolder,
-			getBooks: () => this.books,
-			getCatalogIdentity: () => this.catalogIdentity,
-			setConnected: connected => { this.connected = connected; },
-			setLastRefresh: value => { this.lastRefresh = value; },
-			setError: error => { this.error = error; },
-			setBooks: books => this.setBooks(books),
-			applyCatalog: (origin, state) => this.applyCatalog(origin, state),
-			hasCatalog: (origin, version) => this.hasCatalog(origin, version),
-			reconcileReferences: (books, owns) => this.reconcileReferences(books, owns),
-			regenerateReferences: () => { void this.regenerateReferences(); },
-			localCatalogSnapshot: folder => this.localCatalogSnapshot(folder),
-			saveLocalCatalogSnapshot: (folder, state) => this.saveLocalCatalogSnapshot(folder, state),
-			localIdentities: folder => this.localIdentities(folder),
-			saveLocalIdentities: (folder, identities) => this.saveLocalIdentities(folder, identities),
-			previousURLs: provider => id => provider.previousURLs(id),
-			supersededVersions: this.supersededVersions,
-		});
-	}
-
 	private async publishLocalCatalog(provider: LocalLibraryProvider, state: Awaited<ReturnType<LocalLibraryProvider["readCatalog"]>>) {
-		await this.catalogSync().publishLocalCatalog(provider, state);
+		const now = Date.now();
+		const previous = this.localCatalogSnapshot(state.folder);
+		const pausedFor = pausedDuration(previous?.lastSuccessfulScan, previous?.pausedAt, now, LOCAL_SCAN_INTERVAL_MS);
+		const books = reconcileMissingBooks(state.books, previous?.books ?? [], now, pausedFor);
+		this.app.saveLocalStorage(this.localCatalogKey(state.folder), { books, lastSuccessfulScan: now });
+		const key = this.localIdentitiesKey(state.folder);
+		if (JSON.stringify(this.app.loadLocalStorage(key)) !== JSON.stringify(state.identities)) {
+			this.app.saveLocalStorage(key, state.identities);
+		}
+		this.setBooks(books);
+		await this.reconcileReferences(books, (id, url) => provider.ownsReference(state.folder, id, url));
+		try {
+			await this.storage.retargetLocalReferences(books, id => provider.previousURLs(id));
+		} catch {
+			this.error = "Could not update some moved PDF references. Refresh the library to retry.";
+		}
+		this.connected = true;
+		this.lastRefresh = new Date();
 	}
 
 	private refreshOpenLibrary(local: boolean): void {
@@ -402,11 +395,42 @@ export default class LibraryPlugin extends Plugin {
 	}
 
 	private async readRemoteCatalog(origin: string, provider: RemoteLibraryProvider) {
-		return this.catalogSync().readRemoteCatalog(origin, provider);
+		const version = await provider.checkVersion();
+		return version && !this.localFolder && this.hasCatalog(origin, version)
+			? { version, books: this.books }
+			: provider.readCatalog();
 	}
 
 	private async publishRemoteCatalog(origin: string, state: { version: string; books: Book[] }, provider: RemoteLibraryProvider) {
-		await this.catalogSync().publishRemoteCatalog(origin, state, provider);
+		const previousBooks = this.books;
+		const previous = this.catalogIdentity;
+		if (previous?.origin === origin && previous.version !== state.version) {
+			const versions = this.supersededVersions.get(origin) ?? new Set<string>();
+			versions.add(previous.version);
+			this.supersededVersions.set(origin, versions);
+		}
+		this.supersededVersions.get(origin)?.delete(state.version);
+		const changed = !this.hasCatalog(origin, state.version);
+		if (changed) await this.restoreReplacedBooks(previousBooks, state.books);
+		this.applyCatalog(origin, state);
+		this.connected = true;
+		this.lastRefresh = new Date();
+		await this.reconcileReferences(state.books, (id, url) => provider.ownsReference(id, url));
+		if (changed) void this.regenerateReferences();
+	}
+
+	private async restoreReplacedBooks(previousBooks: Book[], nextBooks: Book[]): Promise<void> {
+		if (!previousBooks.length || !nextBooks.length) return;
+		const hidden = this.storage.deletedBookIds();
+		if (!hidden.size) return;
+		const nextById = new Map(nextBooks.map(book => [book.id, book]));
+		const replaced = previousBooks.flatMap(previous => {
+			const next = nextById.get(previous.id);
+			if (!next || previous.source !== undefined || !hidden.has(previous.id) || !previous.etag) return [];
+			return next.source === undefined && next.availability === "available"
+				&& (previous.availability === "missing" || (next.etag && next.etag !== previous.etag)) ? [previous] : [];
+		});
+		await Promise.all(replaced.map(book => this.storage.restoreDeletedBook(book.id)));
 	}
 
 	private async refreshCatalog(origin: string): Promise<void> {
