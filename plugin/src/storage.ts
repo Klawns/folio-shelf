@@ -1,17 +1,11 @@
 import { App, parseYaml, TFile, TFolder } from "obsidian";
 import {
-	Book, LEGACY_ROOT, Progress, ROOT, endpoint,
-	bookFileName, idPattern, referencePath, studyFolder, validBooks, validProgress,
+	Book, LEGACY_ROOT, Progress, ROOT,
+	bookFileName, idPattern, studyFolder, validProgress,
 } from "./model";
 import { StudyNoteOperations } from "./study-notes";
 import { ReferenceStorage } from "./reference-storage";
-
-interface Snapshot {
-	schema: 1;
-	origin: string;
-	version: string;
-	books: Book[];
-}
+import { CatalogSnapshotStorage, Snapshot } from "./catalog-snapshot-storage";
 
 export interface Personal {
 	customTitle?: string;
@@ -39,6 +33,7 @@ export class LibraryStorage {
 	private readonly deletedPath: string;
 	private readonly studyNoteOperations: StudyNoteOperations;
 	private readonly referenceStorage: ReferenceStorage;
+	private readonly catalogSnapshotStorage: CatalogSnapshotStorage;
 
 	constructor(private app: App, root?: string, legacyLayout?: boolean) {
 		const legacy = legacyLayout ?? (root ? root === LEGACY_ROOT : ["_state", "_refs", "Notas"].some(folder =>
@@ -62,6 +57,12 @@ export class LibraryStorage {
 			() => this.personals(),
 			values => this.folderReference(values),
 			(action) => this.write(action),
+		);
+		this.catalogSnapshotStorage = new CatalogSnapshotStorage(
+			app,
+			this.snapshotPath,
+			path => this.ensureFolder(path),
+			action => this.write(action),
 		);
 		this.studyNoteOperations = new StudyNoteOperations({
 			app,
@@ -172,12 +173,7 @@ export class LibraryStorage {
 	}
 
 	async snapshot(): Promise<Snapshot | undefined> {
-		const state = await this.metadata(this.snapshotPath);
-		if (state?.schema !== 1 || typeof state.origin !== "string" || typeof state.version !== "string"
-			|| typeof state.catalog !== "string") return;
-		const origin = endpoint(state.origin);
-		const books: unknown = JSON.parse(state.catalog);
-		if (validBooks(books, origin)) return { schema: 1, origin, version: state.version, books };
+		return this.catalogSnapshotStorage.read();
 	}
 
 	async hasRecognizedState(): Promise<boolean> {
@@ -188,25 +184,7 @@ export class LibraryStorage {
 	}
 
 	saveSnapshot(state: Snapshot): Promise<void> {
-		return this.write(() => this.saveSnapshotInternal(state));
-	}
-
-	private async saveSnapshotInternal(state: Snapshot): Promise<void> {
-		const contents = "---\nschema: 1\norigin: " + JSON.stringify(state.origin)
-			+ "\nversion: " + JSON.stringify(state.version) + "\ncatalog: "
-			+ JSON.stringify(JSON.stringify(state.books)) + "\n---\n";
-		await this.ensureFolder(this.snapshotPath.slice(0, this.snapshotPath.lastIndexOf("/")));
-		const existing = this.app.vault.getAbstractFileByPath(this.snapshotPath);
-		if (existing instanceof TFile) {
-			await this.app.vault.process(existing, current => current === contents ? current : contents);
-		} else {
-			try {
-				await this.app.vault.create(this.snapshotPath, contents);
-			} catch (error) {
-				const synced = this.app.vault.getAbstractFileByPath(this.snapshotPath);
-				if (!(synced instanceof TFile)) throw error;
-			}
-		}
+		return this.catalogSnapshotStorage.write(state);
 	}
 
 	personals(): Map<string, Personal> {
