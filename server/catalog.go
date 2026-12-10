@@ -191,6 +191,20 @@ func reconcileCatalogAfterScan(observations []pdfObservation, previous index, or
 	for _, old := range previous.Books {
 		byPath[old.Path] = old
 	}
+	found := availableRecords(observations, byPath)
+	missing := missingRecords(previous, found)
+	moved := matchMovedBooks(found, byPath, missing)
+	next := index{Schema: 1, Version: previous.Version, Books: reconcileAvailableBooks(found, byPath, origin)}
+	next.Books = append(next.Books, reconcileMissingBooks(missing, moved, origin, now, pausedFor)...)
+	sort.Slice(next.Books, func(i, j int) bool { return next.Books[i].ID < next.Books[j].ID })
+	if !catalogChanged(next.Books, previous.Books) {
+		return previous
+	}
+	next.Version = newID()
+	return next
+}
+
+func availableRecords(observations []pdfObservation, byPath map[string]record) map[string]record {
 	found := make(map[string]record, len(observations))
 	for _, observation := range observations {
 		old := byPath[observation.Path]
@@ -199,61 +213,82 @@ func reconcileCatalogAfterScan(observations []pdfObservation, previous index, or
 			Format: "pdf", Size: observation.Size, Modified: observation.Modified, ETag: fmt.Sprintf("%q", observation.Hash), Availability: availableStatus,
 		}, HasSidecar: observation.HasSidecar}
 	}
+	return found
+}
+
+func missingRecords(previous index, found map[string]record) map[string][]record {
 	missing := map[string][]record{}
-	newCount := map[string]int{}
 	for _, old := range previous.Books {
 		if _, ok := found[old.Path]; !ok {
 			missing[old.Hash] = append(missing[old.Hash], old)
 		}
 	}
+	return missing
+}
+
+func matchMovedBooks(found map[string]record, byPath map[string]record, missing map[string][]record) map[string]bool {
+	newCount := map[string]int{}
 	for _, current := range found {
 		if current.ID == "" {
 			newCount[current.Hash]++
 		}
 	}
 	moved := map[string]bool{}
-	next := index{Schema: 1, Version: previous.Version, Books: make([]record, 0, len(found))}
+	for name, current := range found {
+		if current.ID != "" {
+			continue
+		}
+		matches := missing[current.Hash]
+		if len(matches) == singleMatchCount && newCount[current.Hash] == singleMatchCount {
+			current.ID = matches[0].ID
+			byPath[name] = matches[0]
+			moved[current.ID] = true
+		} else {
+			current.ID = newID()
+		}
+		found[name] = current
+	}
+	return moved
+}
+
+func reconcileAvailableBooks(found map[string]record, byPath map[string]record, origin string) []record {
+	books := make([]record, 0, len(found))
 	for _, current := range found {
 		old := byPath[current.Path]
-		if current.ID == "" {
-			matches := missing[current.Hash]
-			if len(matches) == singleMatchCount && newCount[current.Hash] == singleMatchCount {
-				current.ID = matches[0].ID
-				old = matches[0]
-				moved[current.ID] = true
-			} else {
-				current.ID = newID()
-			}
-		}
 		current.ReadURL = origin + "/api/v1/books/" + current.ID + filePathSuffix
-		if old.Hash == current.Hash && old.MetadataScanned {
-			current.MetadataScanned = true
-			current.CoverVersion = old.CoverVersion
-			if old.Title != strings.TrimSuffix(path.Base(old.Path), path.Ext(old.Path)) {
-				current.Title = old.Title
-			}
-			current.Author, current.PageCount = old.Author, old.PageCount
-			current.HasGeneratedCover = old.HasGeneratedCover || (old.CoverURL != "" && !old.HasSidecar)
-			// Older enrichers persisted both markers even when Poppler failed. Reopen
-			// those entries so the next scheduled scan can recover them.
-			if current.CoverVersion == coverVersion && !current.HasGeneratedCover && !current.HasSidecar {
-				current.MetadataScanned = false
-				current.CoverVersion = 0
-			}
-		}
+		preserveBookMetadata(&current, old)
 		if current.HasSidecar || current.HasGeneratedCover {
 			current.CoverURL = strings.TrimSuffix(current.ReadURL, filePathSuffix) + coverPathSuffix
 		}
-		next.Books = append(next.Books, current)
+		books = append(books, current)
 	}
-	for _, group := range missing {
+	return books
+}
+
+func preserveBookMetadata(current *record, old record) {
+	if old.Hash != current.Hash || !old.MetadataScanned {
+		return
+	}
+	current.MetadataScanned, current.CoverVersion = true, old.CoverVersion
+	if old.Title != strings.TrimSuffix(path.Base(old.Path), path.Ext(old.Path)) {
+		current.Title = old.Title
+	}
+	current.Author, current.PageCount = old.Author, old.PageCount
+	current.HasGeneratedCover = old.HasGeneratedCover || (old.CoverURL != "" && !old.HasSidecar)
+	if current.CoverVersion == coverVersion && !current.HasGeneratedCover && !current.HasSidecar {
+		current.MetadataScanned, current.CoverVersion = false, 0
+	}
+}
+
+func reconcileMissingBooks(groups map[string][]record, moved map[string]bool, origin string, now time.Time, pausedFor time.Duration) []record {
+	books := make([]record, 0)
+	for _, group := range groups {
 		for _, old := range group {
 			if moved[old.ID] {
 				continue
 			}
 			wasMissing := old.Availability == missingStatus
-			old.Category = categoryForPath(old.Path)
-			old.Availability = missingStatus
+			old.Category, old.Availability = categoryForPath(old.Path), missingStatus
 			if wasMissing && old.MissingSince != nil {
 				if pausedFor > 0 {
 					shifted := old.MissingSince.Add(pausedFor)
@@ -270,24 +305,22 @@ func reconcileCatalogAfterScan(observations []pdfObservation, previous index, or
 			if old.CoverURL != "" {
 				old.CoverURL = strings.TrimSuffix(old.ReadURL, filePathSuffix) + coverPathSuffix
 			}
-			next.Books = append(next.Books, old)
+			books = append(books, old)
 		}
 	}
-	sort.Slice(next.Books, func(i, j int) bool { return next.Books[i].ID < next.Books[j].ID })
-	if len(next.Books) == len(previous.Books) {
-		unchanged := true
-		for i, current := range next.Books {
-			if current != previous.Books[i] {
-				unchanged = false
-				break
-			}
-		}
-		if unchanged {
-			return previous
+	return books
+}
+
+func catalogChanged(next, previous []record) bool {
+	if len(next) != len(previous) {
+		return true
+	}
+	for i := range next {
+		if next[i] != previous[i] {
+			return true
 		}
 	}
-	next.Version = newID()
-	return next
+	return false
 }
 
 func scan(root *os.Root, previous index, origin string) (index, error) {
@@ -305,3 +338,4 @@ func scanAfter(root *os.Root, previous index, origin string, now time.Time, paus
 	}
 	return reconcileCatalogAfterScan(observations, previous, origin, now, pausedFor), nil
 }
+
