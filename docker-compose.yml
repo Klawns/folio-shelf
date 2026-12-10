@@ -1,7 +1,7 @@
 services:
   obsidian-library:
-    image: ghcr.io/klawns/folio-shelf-server:main
-    pull_policy: always
+    # Public multi-platform image for 0.2.44.
+    image: "${LIBRARY_IMAGE:-ghcr.io/klawns/folio-shelf-server@sha256:58934a8c11b60151d1a4155ed4028cb92692fe38bef0a8ee42863e80a56e9b15}"
     network_mode: host
     user: "${LIBRARY_UID:-10001}:${LIBRARY_GID:-10001}"
     group_add:
