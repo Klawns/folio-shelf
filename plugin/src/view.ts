@@ -24,7 +24,7 @@ export class BookDetailsView extends ItemView {
 }
 
 const PAGE_SIZE = 10;
-const MINUTE_MS = MINUTE_MS;
+const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;
 const FILTER_DEBOUNCE_MS = 300;
@@ -252,9 +252,9 @@ export class LibraryView extends ItemView {
 		if (!this.plugin.connected) return "Removal paused while the library source is unavailable";
 		const started = book.missingSince ? Date.parse(book.missingSince) : Date.now();
 		const remaining = Math.max(0, MISSING_RETENTION_MS - Math.max(0, Date.now() - started));
-		if (remaining < HOUR_MS) return "Removal in " + Math.max(1, Math.ceil(remaining / (MINUTE_MS))) + " min";
-		if (remaining < DAY_MS) return "Removal in " + Math.ceil(remaining / (HOUR_MS)) + " hr";
-		return "Removal in " + Math.ceil(remaining / (DAY_MS)) + " days";
+		if (remaining < HOUR_MS) return "Removal in " + Math.max(1, Math.ceil(remaining / MINUTE_MS)) + " min";
+		if (remaining < DAY_MS) return "Removal in " + Math.ceil(remaining / HOUR_MS) + " hr";
+		return "Removal in " + Math.ceil(remaining / DAY_MS) + " days";
 	}
 
 	private title(book: Book): string { return this.personals.get(book.id)?.customTitle || book.title; }
@@ -1099,7 +1099,7 @@ export function renderLibrarySettings(container: HTMLElement, plugin: LibraryPlu
 		timer = window.setTimeout(() => {
 			void plugin.saveSettings().then(() => feedback.setText(""), error => feedback.setText(
 				error instanceof Error ? error.message : "Could not save preferences."));
-		}, FILTER_DEBOUNCE_MS);
+		}, FILTER_DEBOUNCE_MS)
 	};
 	new Setting(notes).setName("Notes folder").setDesc("Location for new study notes.")
 		.addText(input => {
