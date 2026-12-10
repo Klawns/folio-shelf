@@ -90,8 +90,22 @@ export class LibraryStorage {
 		return this.app.vault.getAbstractFileByPath(this.deletedPath + id + ".md") instanceof TFile;
 	}
 
+	private markdownFilesIn(path: string): TFile[] {
+		const root = this.app.vault.getAbstractFileByPath(path);
+		if (!(root instanceof TFolder)) return [];
+		const files: TFile[] = [];
+		const pending = [root];
+		while (pending.length) {
+			for (const child of pending.pop()!.children) {
+				if (child instanceof TFolder) pending.push(child);
+				else if (child instanceof TFile && child.extension === "md") files.push(child);
+			}
+		}
+		return files;
+	}
+
 	deletedBookIds(): Set<string> {
-		return new Set(this.app.vault.getMarkdownFiles()
+		return new Set(this.markdownFilesIn(this.deletedPath.slice(0, -1))
 			.filter(file => file.path === this.deletedPath + file.basename + ".md" && idPattern.test(file.basename))
 			.map(file => file.basename));
 	}
@@ -225,7 +239,7 @@ export class LibraryStorage {
 
 	personals(): Map<string, Personal> {
 		const result = new Map<string, Personal>();
-		for (const file of this.app.vault.getMarkdownFiles()) {
+		for (const file of this.markdownFilesIn(this.personalPath.slice(0, -1))) {
 			if (!file.path.startsWith(this.personalPath)) continue;
 			const data = this.app.metadataCache.getFileCache(file)?.frontmatter;
 			if (data?.bookId !== file.basename) continue;
@@ -267,7 +281,7 @@ export class LibraryStorage {
 
 	progress(): Map<string, Progress[]> {
 		const result = new Map<string, Progress[]>();
-		for (const file of this.app.vault.getMarkdownFiles()) {
+		for (const file of this.markdownFilesIn(this.progressPath.slice(0, -1))) {
 			if (!file.path.startsWith(this.progressPath)) continue;
 			const data = this.app.metadataCache.getFileCache(file)?.frontmatter;
 			if (!validProgress(data) || file.path !== this.progressPath + data.bookId + "/" + data.id + ".md") continue;

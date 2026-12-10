@@ -34,6 +34,7 @@ function testVault() {
 		const name = path.split("/").pop()!;
 		const file = Object.assign(new TFile(), {
 			path, name, basename: name.replace(/\.(pdf|md)$/, ""),
+			extension: name.slice(name.lastIndexOf(".") + 1).toLowerCase(),
 			parent: { path: path.slice(0, path.lastIndexOf("/")), isRoot: () => !path.includes("/") },
 			stat: { size: text.length },
 		});
@@ -45,6 +46,7 @@ function testVault() {
 	const addFolder = (path: string) => {
 		const folder = Object.assign(new TFolder(), { path });
 		Object.defineProperty(folder, "children", {
+			configurable: true,
 			get: () => [...files.values()].filter(child => child.path?.slice(0, child.path.lastIndexOf("/")) === folder.path),
 		});
 		files.set(path, folder);
@@ -120,7 +122,8 @@ it.each(["remote", "local"])("persists %s library deletion and allows retry and 
 });
 
 it("restores a deleted book by removing only its deletion marker", async () => {
-	const { storage, create, files } = testVault();
+	const { storage, create, addFolder, files } = testVault();
+	addFolder("Library/_state/deleted");
 	const marker = create("Library/_state/deleted/" + book.id + ".md", "---\nbookId: " + book.id + "\n---\n");
 	create("Library/_state/deleted/22345678-1234-1234-1234-123456789abc.md", "other");
 
@@ -128,6 +131,51 @@ it("restores a deleted book by removing only its deletion marker", async () => {
 
 	expect(files.has(marker.path)).toBe(false);
 	expect(storage.deletedBookIds()).toEqual(new Set(["22345678-1234-1234-1234-123456789abc"]));
+});
+
+it("reads library state only from state folders and reflects vault changes without rescanning the vault", async () => {
+	const { storage, app, create, addFolder, files, frontmatter } = testVault();
+	const otherId = "22345678-1234-1234-1234-123456789abc";
+	const personalsFolder = addFolder("Library/_state/books");
+	const progressRoot = addFolder("Library/_state/progress");
+	const bookProgressFolder = addFolder("Library/_state/progress/" + id);
+	const deletedFolder = addFolder("Library/_state/deleted");
+	for (let index = 0; index < 1_000; index++) create("Unrelated/Note " + index + ".md", "Note");
+	const personal = create("Library/_state/books/" + id + ".md", "");
+	frontmatter.set(personal, { bookId: id, favorite: true });
+	const progress = { id, bookId: id, deviceId: id, page: 3, completed: false, updatedAt: "2026-11-24", parents: [] };
+	const progressFile = create("Library/_state/progress/" + id + "/" + id + ".md", "");
+	frontmatter.set(progressFile, progress);
+	const marker = create("Library/_state/deleted/" + id + ".md", "");
+	Object.defineProperty(personalsFolder, "children", { configurable: true, writable: true, value: [personal] });
+	Object.defineProperty(progressRoot, "children", { configurable: true, writable: true, value: [bookProgressFolder] });
+	Object.defineProperty(bookProgressFolder, "children", { configurable: true, writable: true, value: [progressFile] });
+	Object.defineProperty(deletedFolder, "children", { configurable: true, writable: true, value: [marker] });
+	const fullVaultScan = vi.spyOn(app.vault, "getMarkdownFiles");
+
+	expect(storage.personals().get(id)?.favorite).toBe(true);
+	expect(storage.progress().get(id)).toEqual([progress]);
+	expect(storage.deletedBookIds()).toEqual(new Set([id]));
+
+	frontmatter.set(personal, { bookId: id, favorite: false });
+	frontmatter.set(progressFile, { ...progress, page: 4 });
+	const syncedProgress = { ...progress, id: otherId, bookId: otherId, page: 9 };
+	const syncedFolder = addFolder("Library/_state/progress/" + otherId);
+	const syncedFile = create("Library/_state/progress/" + otherId + "/" + otherId + ".md", "");
+	frontmatter.set(syncedFile, syncedProgress);
+	Object.defineProperty(syncedFolder, "children", { configurable: true, writable: true, value: [syncedFile] });
+	progressRoot.children.push(syncedFolder);
+	expect(storage.personals().get(id)?.favorite).toBe(false);
+	expect(storage.progress().get(id)?.[0].page).toBe(4);
+	expect(storage.progress().get(otherId)).toEqual([syncedProgress]);
+
+	await app.fileManager.renameFile(progressFile, "Library/_state/progress/" + id + "/renamed.md");
+	bookProgressFolder.children = [];
+	files.delete(marker.path);
+	deletedFolder.children = [];
+	expect(storage.progress().has(id)).toBe(false);
+	expect(storage.deletedBookIds()).toEqual(new Set());
+	expect(fullVaultScan).not.toHaveBeenCalled();
 });
 
 it("preserves references during missing retention and removes synced hidden references", async () => {
