@@ -17,13 +17,15 @@ Local folder selection and the device identifier stay on each device. The server
 
 ## Test coverage
 
-| Platform | Automated plugin checks | Obsidian with PDF++ |
-| --- | --- | --- |
-| Windows | Build and 28 tests passed locally. | Pending |
-| Linux | CI build and tests configured. | Pending |
-| macOS | CI build and tests configured. | Pending |
-| iOS | Bundle startup and remote catalog and PDF checks passed with mocked Obsidian APIs and Node.js access blocked. | Pending |
-| Android | Same automated checks with the Android platform flag. | Pending |
+| Platform or target | Automated CI | Simulated bundle | Obsidian with PDF++ |
+| --- | --- | --- | --- |
+| Windows runner | `Plugin tests (windows-latest)` runs `npm test` and `npm run build`; both passed on 2026-12-09 in [Actions run 48387400699](https://github.com/Klawns/folio-shelf/actions/runs/48387400699). | The suite does not simulate a Windows Obsidian runtime. | Pending |
+| Linux runner (Ubuntu) | `Plugin tests (ubuntu-latest)` runs `npm test` and `npm run build`; `Server tests` runs `go test ./...`. All passed on 2026-12-09 in [Actions run 48387400699](https://github.com/Klawns/folio-shelf/actions/runs/48387400699). | The suite does not simulate a Linux Obsidian runtime. | Pending |
+| macOS | No macOS runner is configured in the [CI workflow](../.github/workflows/ci.yml). | No macOS runtime simulation is recorded. | Pending |
+| iOS | The iOS scenario in `npm test` runs on the Windows and Ubuntu CI runners; see [Actions run 48387400699](https://github.com/Klawns/folio-shelf/actions/runs/48387400699). | [`mobile-bundle.test.js`](../plugin/src/mobile-bundle.test.js) runs the release bundle in a Node VM with mocked Obsidian APIs and the iOS platform flag. | Pending |
+| Android | The Android scenario in `npm test` runs on the Windows and Ubuntu CI runners; see [Actions run 48387400699](https://github.com/Klawns/folio-shelf/actions/runs/48387400699). | [`mobile-bundle.test.js`](../plugin/src/mobile-bundle.test.js) runs the release bundle in a Node VM with mocked Obsidian APIs and the Android platform flag. | Pending |
+
+The validation note in [PR #87](https://github.com/Klawns/folio-shelf/pull/87) for version 0.2.41, opened and merged on 2026-12-09 as commit [`8a6a5a8`](https://github.com/Klawns/folio-shelf/commit/8a6a5a8eb3671e434331b1fdb53cf94908621918), reports `npm test` (91 tests) and `npm run build`. The PR does not give the local command's exact run time or platform; 91 is a historical release count, not a current suite-size claim. The workflow and run above identify the CI runners and their results.
 
 For each real application test, use a test vault and record the OS, Obsidian and PDF++ versions and the result. On desktop, scan an absolute path, reopen a PDF with a saved page and verify its ID after refreshing. On Windows, also exercise a mapped drive and UNC path. On mobile, confirm that **Local folder** is disabled and connect over private HTTPS. On all five platforms, open and resume a remote PDF through PDF++, follow page and selection links, and verify catalog, progress and notes across devices. Record connectivity and PDF++ errors using the [validation procedure](VALIDACAO.md).
 
