@@ -238,6 +238,7 @@ type TestElement = {
 	cls: string;
 	disabled: boolean;
 	hidden?: boolean;
+	dataset: Record<string, string>;
 	parentElement?: TestElement;
 	attrs: Map<string, string>;
 	children: TestElement[];
@@ -248,6 +249,13 @@ type TestElement = {
 
 function testElements(root: TestElement): TestElement[] {
 	return [root, ...root.children.flatMap(testElements)];
+}
+
+type TextNode = { text?: string; children?: unknown[] };
+
+function renderedText(root: TextNode): string {
+	const children = root.children?.filter((child): child is TextNode => typeof child === "object" && child !== null).map(renderedText) ?? [];
+	return [root.text, ...children].filter((value): value is string => typeof value === "string" && value.length > 0).join(" ");
 }
 
 function pressKey(target: TestElement, key: string, shiftKey = false): void {
@@ -315,21 +323,23 @@ it("renders the library when Obsidian opens the workspace view", async () => {
 	expect(refresh.disabled).toBe(true);
 
 	const content = view.contentEl as unknown as { find: (text: string) => { listeners: Map<string, () => void> } | undefined };
-	expect(JSON.stringify(content)).toContain("Test book 10");
-	expect(JSON.stringify(content)).not.toContain("Test book 11");
-	expect(JSON.stringify(content)).toContain("Page 1 of 2");
-	expect(JSON.stringify(content)).toContain("All books");
-	expect(JSON.stringify(content)).not.toContain("New note");
-	expect(JSON.stringify(content)).toContain("Not started");
-	expect(JSON.stringify(content)).toContain('"connected":"false"');
-	expect(JSON.stringify(content)).not.toContain("Open notes");
-	expect(JSON.stringify(content)).toContain("Test author");
+	expect(renderedText(content as unknown as TestElement)).toContain("Test book 10");
+	expect(renderedText(content as unknown as TestElement)).not.toContain("Test book 11");
+	expect(renderedText(content as unknown as TestElement)).toContain("Page 1 of 2");
+	expect(renderedText(content as unknown as TestElement)).toContain("All books");
+	expect(renderedText(content as unknown as TestElement)).not.toContain("New note");
+	expect(renderedText(content as unknown as TestElement)).toContain("Not started");
+	const connection = testElements(view.contentEl as unknown as TestElement)
+		.find(element => element.attrs.get("aria-label") === "Refreshing. Show library connection")!;
+	expect(connection.dataset.connected).toBe("false");
+	expect(renderedText(content as unknown as TestElement)).not.toContain("Open notes");
+	expect(renderedText(content as unknown as TestElement)).toContain("Test author");
 	content.find("Next")!.listeners.get("click")!();
-	expect(JSON.stringify(content)).toContain("Page 2 of 2");
-	expect(JSON.stringify(content)).toContain("Test book 11");
-	expect(JSON.stringify(content)).not.toContain("Test book 12");
+	expect(renderedText(content as unknown as TestElement)).toContain("Page 2 of 2");
+	expect(renderedText(content as unknown as TestElement)).toContain("Test book 11");
+	expect(renderedText(content as unknown as TestElement)).not.toContain("Test book 12");
 	content.find("Previous")!.listeners.get("click")!();
-	expect(JSON.stringify(content)).toContain("Page 1 of 2");
+	expect(renderedText(content as unknown as TestElement)).toContain("Page 1 of 2");
 });
 
 it("exposes accessible native controls for search, cards, and pagination", async () => {
@@ -395,7 +405,7 @@ it("keeps search keyboard focus and moves focus to the first card after paging",
 	pressKey(next, "Enter");
 	const firstCard = testElements(root).find(node => node.tagName === "BUTTON" && node.attrs.get("aria-label") === "Open Book 10")!;
 	expect(focusState.activeElement).toBe(firstCard);
-	expect(JSON.stringify(root)).toContain("Page 2 of 2");
+	expect(renderedText(root)).toContain("Page 2 of 2");
 });
 
 it("keeps new note creation pending and lets the user retry after failure", async () => {
@@ -613,15 +623,15 @@ it("resumes the most recently read available book at its saved page", async () =
 	const shelf = content.children.flatMap(node => node.children).find(node => node.cls === "ol-resume")!;
 	expect(shelf.children).toHaveLength(2);
 	const [latest, earlier] = shelf.children;
-	expect(JSON.stringify(latest)).toContain("recent");
-	expect(JSON.stringify(earlier)).toContain("earlier");
+	expect(renderedText(latest)).toContain("recent");
+	expect(renderedText(earlier)).toContain("earlier");
 	await latest.listeners.get("click")!();
 	Object.assign(view, { sort: "reading" });
 	await view.render();
 	const grid = content.children.flatMap(node => node.children).find(node => node.cls === "ol-grid")!;
 	expect(grid.children).toHaveLength(2);
-	expect(JSON.stringify(grid.children[0])).toContain("recent");
-	expect(JSON.stringify(grid.children[1])).toContain("earlier");
+	expect(renderedText(grid.children[0])).toContain("recent");
+	expect(renderedText(grid.children[1])).toContain("earlier");
 	progress.clear();
 	await view.render();
 	expect(content.children.flatMap(node => node.children).some(node => node.cls === "ol-resume")).toBe(false);
@@ -644,11 +654,11 @@ it("keeps missing books out of All books and offers confirmed recovery actions",
 	type Node = { text: string; cls: string; children: Node[]; listeners: Map<string, () => unknown>; find(text: string): Node | undefined };
 	const content = view.contentEl as unknown as Node;
 	const grid = () => content.children.flatMap(node => node.children).find(node => node.cls === "ol-grid")!;
-	expect(JSON.stringify(grid())).toContain("Available");
-	expect(JSON.stringify(grid())).not.toContain("Missing");
+	expect(renderedText(grid())).toContain("Available");
+	expect(renderedText(grid())).not.toContain("Missing");
 	content.find("Missing (1)")!.listeners.get("click")!();
-	expect(JSON.stringify(grid())).toContain("Missing");
-	expect(JSON.stringify(grid())).toContain("Removal in");
+	expect(renderedText(grid())).toContain("Missing");
+	expect(renderedText(grid())).toContain("Removal in");
 	const menu = view as unknown as { bookMenu(book: Book): unknown; removeMissingDialog(book: Book): void };
 	menu.bookMenu(missing);
 	expect(menuItems.has("Restore and check source...")).toBe(true);
@@ -658,7 +668,7 @@ it("keeps missing books out of All books and offers confirmed recovery actions",
 	closeModal.mockClear();
 	menu.removeMissingDialog(missing);
 	const modal = showModal.mock.lastCall![0] as unknown as Node;
-	expect(JSON.stringify(modal)).toContain("reading history are kept");
+	expect(renderedText(modal)).toContain("reading history are kept");
 	await modal.find("Remove permanently")!.listeners.get("click")!();
 	expect(removeMissingBook).toHaveBeenCalledExactlyOnceWith(missing);
 	expect(closeModal).toHaveBeenCalledOnce();
